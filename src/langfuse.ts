@@ -1122,6 +1122,54 @@ export class LangfuseClient {
     this.traceState.generationParentSpans.delete(input.sessionID);
   }
 
+  isToolCallFinalized(callID: string) {
+    return this.traceState.finalizedToolCallIds.has(callID);
+  }
+
+  completeObservedTool(input: {
+    sessionID: string;
+    messageID: string;
+    callID: string;
+    completed: number;
+    result:
+      | { status: "completed"; output: string }
+      | { status: "error"; error: string };
+  }) {
+    const observation = this.traceState.activeToolObservations.get(
+      input.callID,
+    );
+    if (!observation || observation.sessionID !== input.sessionID) {
+      return;
+    }
+    const messageID = this.traceState.toolMessageIdsByCallId.get(input.callID);
+    if (messageID !== undefined && messageID !== input.messageID) {
+      return;
+    }
+
+    // Only settle a call that was actually observed. Hooks may already have
+    // finalized it; in that case there is no active observation to update.
+    if (input.result.status === "error") {
+      this.traceToolError({
+        sessionID: input.sessionID,
+        messageID: input.messageID,
+        callID: input.callID,
+        completed: input.completed,
+        error: input.result.error,
+      });
+    } else {
+      this.traceToolEnd({
+        sessionID: input.sessionID,
+        messageID: input.messageID,
+        callID: input.callID,
+        completed: input.completed,
+        tool: observation.tool,
+        args: undefined,
+        title: observation.tool,
+        output: input.result.output,
+      });
+    }
+  }
+
   traceToolStart(input: {
     sessionID: string;
     callID: string;

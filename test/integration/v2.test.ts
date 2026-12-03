@@ -1876,8 +1876,9 @@ test.each(["missing-after", "hook-first", "event-first", "success-only"])(
     const sessionHooks = createHookRegistry<SessionHookInputs>();
     const toolHooks = createHookRegistry<ToolHookInputs>();
     const finished = Promise.withResolvers<undefined>();
-    const sessionID =
-      Schema.decodeUnknownSync(SessionIDSchema)("terminal-tool-session");
+    const sessionID = Schema.decodeUnknownSync(SessionIDSchema)(
+      "terminal-tool-session",
+    );
     const assistantMessageID = Schema.decodeUnknownSync(MessageIDSchema)(
       "terminal-tool-generation",
     );
@@ -1918,9 +1919,8 @@ test.each(["missing-after", "hook-first", "event-first", "success-only"])(
           try {
             await sessionHooks.run("prompt", {
               sessionID,
-              messageID: Schema.decodeUnknownSync(MessageIDSchema)(
-                "terminal-tool-user",
-              ),
+              messageID:
+                Schema.decodeUnknownSync(MessageIDSchema)("terminal-tool-user"),
               prompt: { text: "Synthetic tool request" },
               delivery: "steer",
             });
@@ -2337,6 +2337,8 @@ const runtime = vi.hoisted(() => ({
   traceUserPrompt: vi.fn(),
   setGenerationInputSnapshot: vi.fn(),
   rememberToolCall: vi.fn(),
+  isToolCallFinalized: vi.fn(() => false),
+  completeObservedTool: vi.fn(),
   traceToolStart: vi.fn(),
   traceToolError: vi.fn(),
   traceToolEnd: vi.fn(),

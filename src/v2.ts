@@ -359,6 +359,9 @@ const LangfusePlugin = {
 
     await register(() =>
       ctx.tool.hook("execute.before", async (input) => {
+        if (langfuse.isToolCallFinalized(input.id)) {
+          return;
+        }
         rememberOwnership(input.sessionID, true);
         await ensureTurn(
           input.sessionID,
@@ -366,6 +369,9 @@ const LangfusePlugin = {
           Date.now(),
           input.messageID,
         );
+        if (langfuse.isToolCallFinalized(input.id)) {
+          return;
+        }
         const content = generationDetails.get(input.messageID)?.content;
         if (
           content &&
@@ -405,6 +411,9 @@ const LangfusePlugin = {
 
     await register(() =>
       ctx.tool.hook("execute.after", async (input) => {
+        if (langfuse.isToolCallFinalized(input.id)) {
+          return;
+        }
         rememberOwnership(input.sessionID, true);
         await ensureTurn(
           input.sessionID,
@@ -412,6 +421,9 @@ const LangfusePlugin = {
           Date.now(),
           input.messageID,
         );
+        if (langfuse.isToolCallFinalized(input.id)) {
+          return;
+        }
         if (input.status === "error") {
           langfuse.traceToolError({
             sessionID: input.sessionID,
@@ -474,6 +486,8 @@ const LangfusePlugin = {
               event.type !== "session.reasoning.ended" &&
               event.type !== "session.tool.input.started" &&
               event.type !== "session.tool.called" &&
+              event.type !== "session.tool.success" &&
+              event.type !== "session.tool.failed" &&
               event.type !== "session.step.ended" &&
               event.type !== "session.step.failed" &&
               event.type !== "session.retry.scheduled" &&
@@ -568,6 +582,28 @@ const LangfusePlugin = {
                 details.content[index] = call;
               }
             }
+          }
+
+          if (
+            event.type === "session.tool.success" ||
+            event.type === "session.tool.failed"
+          ) {
+            langfuse.completeObservedTool({
+              sessionID: event.data.sessionID,
+              messageID: event.data.assistantMessageID,
+              callID: event.data.id,
+              completed: event.created,
+              result:
+                event.type === "session.tool.failed"
+                  ? { status: "error", error: event.data.error.message }
+                  : {
+                      status: "completed",
+                      output: event.data.content
+                        .filter((part) => part.type === "text")
+                        .map((part) => part.text)
+                        .join("\n\n"),
+                    },
+            });
           }
 
           if (event.type === "session.step.ended") {
