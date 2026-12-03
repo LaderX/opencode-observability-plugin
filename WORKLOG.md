@@ -33,3 +33,9 @@
 - 19b3e62 simplified the span assertion; ebfa025 fixed the remaining lint findings without disabling rules or weakening test assertions.
 - [CI #8](https://github.com/LaderX/opencode-observability-plugin/actions/runs/47092572425), commit ebfa025824ab85e64673ed29e21acd0f25ff07bd: all checks passed, 76/76 tests (48 V1, 23 V2, 5 runtime), Vitest duration 11.80s. The overlapping generation/reload, V1 isolation, partial setup and disposal failure, and 50-cycle OTLP scenarios passed. Mock host capability warnings remain in the log.
 - Decision: move to real OpenCode host validation before expanding synthetic coverage further. This is a candidate for local testing, not yet a release candidate. Heap/socket leak measurement and actual host event routing remain unverified.
+
+## 2026-12-03 — Windows local test isolation
+
+- User ran the ebfa025 build locally on Windows: 74/76 tests passed; both failures were in runtime configuration tests. All V1/V2 integration cases passed.
+- Root-cause hypothesis: the inherited tests set only HOME, whereas Node os.homedir() uses USERPROFILE on Windows. The real user config can therefore be read instead of the temporary fixture. The second failure's full stack was not provided.
+- [d0075f4](https://github.com/LaderX/opencode-observability-plugin/commit/d0075f4ef588a8b90f7fbdf6e23c45a6f7fa5acd): mock only homedir() in the two fixture tests, retain real filesystem IO, unmock after each test, and assert that empty credentials never create a telemetry client. No production code change. Linux CI and Windows rerun pending.
