@@ -57,6 +57,14 @@ const LangfusePlugin = {
         console.warn(`[Langfuse tracing disabled] ${error.message}`);
       }).pipe(Effect.as(undefined));
 
+    const location = ctx.location;
+    const isCurrentLocation = (ref: {
+      directory: string;
+      workspaceID?: string;
+    }) =>
+      ref.directory === location.directory &&
+      ref.workspaceID === location.workspaceID;
+
     const tags = decodePluginTags(ctx.options);
     if (ctx.options.tags !== undefined && tags === undefined) {
       console.warn(
@@ -120,6 +128,42 @@ const LangfusePlugin = {
 
     const abort = new AbortController();
     const registrations: { dispose: () => Promise<void> }[] = [];
+    // The SDK exposes a server-wide event stream, while hooks are location-scoped.
+    // Cache ownership only as a fallback for events without a location.
+    const sessionOwnership = new Map<string, boolean>();
+    const rememberOwnership = (sessionID: string, owned: boolean) => {
+      sessionOwnership.delete(sessionID);
+      sessionOwnership.set(sessionID, owned);
+      if (sessionOwnership.size > 1024) {
+        const oldest = sessionOwnership.keys().next();
+        if (!oldest.done) {
+          sessionOwnership.delete(oldest.value);
+        }
+      }
+      return owned;
+    };
+    const ownsEvent = async (
+      sessionID: string,
+      eventLocation?: Parameters<typeof isCurrentLocation>[0],
+    ) => {
+      if (eventLocation !== undefined) {
+        return rememberOwnership(sessionID, isCurrentLocation(eventLocation));
+      }
+      const cached = sessionOwnership.get(sessionID);
+      if (cached !== undefined) {
+        return cached;
+      }
+      try {
+        const session = await ctx.session.get({ sessionID });
+        return rememberOwnership(
+          sessionID,
+          isCurrentLocation(session.location),
+        );
+      } catch {
+        // Never create telemetry for a session whose owner cannot be established.
+        return false;
+      }
+    };
     const userMessageIDs = new Map<string, string>();
     const resolvedSessionParents = new Set<string>();
     const generationDetails = new Map<
@@ -134,6 +178,19 @@ const LangfusePlugin = {
       }
     >();
 
+    const clearLocalSession = (sessionID: string) => {
+      langfuse.endActiveToolObservations(sessionID);
+      langfuse.endActiveGenerationSteps(sessionID);
+      langfuse.endActiveTurnObservations(sessionID);
+      langfuse.clearSessionTraceState(sessionID);
+      userMessageIDs.delete(sessionID);
+      resolvedSessionParents.delete(sessionID);
+      for (const [messageID, details] of generationDetails) {
+        if (details.sessionID === sessionID) {
+          generationDetails.delete(messageID);
+        }
+      }
+    };
     const eventTasks: Promise<void>[] = [];
     const dispose = async () => {
       abort.abort();
@@ -154,6 +211,7 @@ const LangfusePlugin = {
         langfuse.endActiveGenerationSteps();
         langfuse.endActiveTurnObservations();
         langfuse.clearTraceState();
+        sessionOwnership.clear();
         await Effect.runPromise(langfuse.shutdown);
       }
     };
@@ -178,6 +236,7 @@ const LangfusePlugin = {
 
     await register(() =>
       ctx.session.hook("prompt", async (input) => {
+        rememberOwnership(input.sessionID, true);
         // OpenCode can prompt a child session before session.created reaches the event loop.
         if (!resolvedSessionParents.has(input.sessionID)) {
           try {
@@ -218,6 +277,7 @@ const LangfusePlugin = {
 
     await register(() =>
       ctx.session.hook("context", (input) => {
+        rememberOwnership(input.sessionID, true);
         const tools: ToolDefinition[] = Object.entries(input.tools).map(
           ([name, tool]) => ({
             name,
@@ -235,6 +295,7 @@ const LangfusePlugin = {
 
     await register(() =>
       ctx.tool.hook("execute.before", async (input) => {
+        rememberOwnership(input.sessionID, true);
         await restoreTraceContext(input.sessionID, input.messageID);
         await restoreTraceContext(input.sessionID, undefined);
         const content = generationDetails.get(input.messageID)?.content;
@@ -276,6 +337,7 @@ const LangfusePlugin = {
 
     await register(() =>
       ctx.tool.hook("execute.after", async (input) => {
+        rememberOwnership(input.sessionID, true);
         await restoreTraceContext(input.sessionID, input.messageID);
         await restoreTraceContext(input.sessionID, undefined);
         if (input.status === "error") {
@@ -316,6 +378,51 @@ const LangfusePlugin = {
         for await (const event of ctx.event.subscribe({
           signal: abort.signal,
         })) {
+          // A move changes the owner at the step boundary. Preserve the durable
+          // context for the destination, but retire local state at the old location.
+          if (event.type === "session.moved") {
+            if (
+              !rememberOwnership(
+                event.data.sessionID,
+                isCurrentLocation(event.data.location),
+              )
+            ) {
+              clearLocalSession(event.data.sessionID);
+            }
+            continue;
+          }
+
+          // Deletion is global: the session no longer has a lookupable location.
+          // Its plugin storage is shared across locations, and removal is idempotent.
+          if (event.type !== "session.deleted") {
+            switch (event.type) {
+              case "session.created":
+              case "session.step.started":
+              case "session.text.ended":
+              case "session.reasoning.ended":
+              case "session.tool.input.started":
+              case "session.tool.called":
+              case "session.step.ended":
+              case "session.step.failed":
+              case "session.retry.scheduled":
+              case "session.execution.failed":
+              case "session.execution.succeeded":
+              case "session.execution.interrupted":
+                if (
+                  !(await ownsEvent(
+                    event.data.sessionID,
+                    event.type === "session.created"
+                      ? event.data.location
+                      : event.location,
+                  ))
+                ) {
+                  continue;
+                }
+                break;
+              default:
+                continue;
+            }
+          }
           if (event.type === "session.created") {
             langfuse.rememberSessionParent({
               sessionID: event.data.sessionID,
@@ -477,8 +584,8 @@ const LangfusePlugin = {
           }
 
           if (event.type === "session.deleted") {
-            langfuse.clearSessionTraceState(event.data.sessionID);
-            resolvedSessionParents.delete(event.data.sessionID);
+            sessionOwnership.delete(event.data.sessionID);
+            clearLocalSession(event.data.sessionID);
             try {
               let after: string | undefined;
               do {

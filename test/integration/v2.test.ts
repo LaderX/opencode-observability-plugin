@@ -78,6 +78,17 @@ const getJsonAttribute = (span: typeof SpanSchema.Type, key: string) => {
   return Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown))(value);
 };
 
+const mockLocation = (directory: string) =>
+  Schema.decodeUnknownSync(
+    Schema.declare(
+      (value): value is PluginContext["location"] =>
+        typeof value === "object" && value !== null,
+    ),
+  )({
+    directory,
+    project: { id: "test-project", directory, canonical: directory },
+  });
+
 function createPluginContext(input: {
   sessionHook: PluginContext["session"]["hook"];
   toolHook: PluginContext["tool"]["hook"];
@@ -87,6 +98,7 @@ function createPluginContext(input: {
   options?: PluginContext["options"];
   location?: PluginContext["location"];
 }) {
+  const location = input.location ?? mockLocation("/test");
   const stored = new Map<
     string,
     Parameters<PluginContext["storage"]["set"]>[1]
@@ -99,7 +111,22 @@ function createPluginContext(input: {
     session: {
       hook: input.sessionHook,
       create: unexpectedApi,
-      get: input.getSession ?? unexpectedApi,
+      get:
+        input.getSession ??
+        (({ sessionID }) =>
+          Promise.resolve({
+            id: sessionID,
+            projectID: location.project.id,
+            cost: 0,
+            tokens: {
+              input: 0,
+              output: 0,
+              reasoning: 0,
+              cache: { read: 0, write: 0 },
+            },
+            time: { created: 1, updated: 1 },
+            location: { directory: location.directory },
+          })),
       switchAgent: unexpectedApi,
       switchModel: unexpectedApi,
       prompt: unexpectedApi,
@@ -119,9 +146,7 @@ function createPluginContext(input: {
     },
     event: { subscribe: input.subscribe },
     options: input.options ?? {},
-    get location() {
-      return input.location ?? unexpectedApi();
-    },
+    location,
     get agent() {
       return unexpectedApi();
     },
@@ -621,6 +646,7 @@ test("keeps a second V2 generation alive across disposal and tag reload", async 
     const finish = Promise.withResolvers<undefined>();
     const eventsFinished = Promise.withResolvers<undefined>();
     const context = createPluginContext({
+      location: mockLocation(`/test/${name}`),
       options: { tags: [tag] },
       sessionHook: sessionHooks.register,
       toolHook: toolHooks.register,
@@ -813,6 +839,7 @@ test("exports correctly across 50 V2 setup and disposal cycles", async () => {
     const sessionHooks = createHookRegistry<SessionHookInputs>();
     const toolHooks = createHookRegistry<ToolHookInputs>();
     const context = createPluginContext({
+      location: mockLocation("/test/reload"),
       options: { tags: [tag] },
       sessionHook: sessionHooks.register,
       toolHook: toolHooks.register,
@@ -1925,6 +1952,7 @@ describe("OpenCode 2 package entrypoint", () => {
     const registration = { dispose: vi.fn(() => Promise.resolve()) };
     const contextInput: unknown = {
       app: { version: "2.0.4" },
+      location: mockLocation("/test"),
       options: {},
       session: { hook: vi.fn(() => Promise.resolve(registration)) },
       tool: { hook: vi.fn(() => Promise.resolve(registration)) },
@@ -1934,6 +1962,7 @@ describe("OpenCode 2 package entrypoint", () => {
             await Promise.resolve();
             yield {
               type: "session.step.started",
+              location: { directory: "/test" },
               created: 100,
               data: {
                 sessionID: "session-1",
@@ -1945,6 +1974,7 @@ describe("OpenCode 2 package entrypoint", () => {
             };
             yield {
               type: "session.execution.failed",
+              location: { directory: "/test" },
               data: {
                 sessionID: "session-1",
                 error: { type: "TestError", message: "failed" },
@@ -1952,6 +1982,7 @@ describe("OpenCode 2 package entrypoint", () => {
             };
             yield {
               type: "session.step.ended",
+              location: { directory: "/test" },
               created: 200,
               data: {
                 sessionID: "session-1",
@@ -2065,6 +2096,7 @@ describe("OpenCode 2 package entrypoint", () => {
     const registration = { dispose: vi.fn(() => Promise.resolve()) };
     const contextInput: unknown = {
       app: { version: "2.0.4" },
+      location: mockLocation("/test"),
       options: {},
       session: { hook: vi.fn(() => Promise.resolve(registration)) },
       tool: { hook: vi.fn(() => Promise.resolve(registration)) },
@@ -2119,6 +2151,7 @@ describe("OpenCode 2 package entrypoint", () => {
     const registration = { dispose: vi.fn(() => Promise.resolve()) };
     const contextInput: unknown = {
       app: { version: "2.0.4" },
+      location: mockLocation("/test"),
       options: {},
       session: {
         hook: vi.fn((name: string, handler: typeof prompt) => {
@@ -2141,6 +2174,7 @@ describe("OpenCode 2 package entrypoint", () => {
           async *[Symbol.asyncIterator]() {
             yield {
               type: "session.step.started",
+              location: { directory: "/test" },
               created: 100,
               data: {
                 sessionID: "session-1",
@@ -2152,6 +2186,7 @@ describe("OpenCode 2 package entrypoint", () => {
             };
             yield {
               type: "session.text.ended",
+              location: { directory: "/test" },
               created: 150,
               data: {
                 sessionID: "session-1",
@@ -2161,6 +2196,7 @@ describe("OpenCode 2 package entrypoint", () => {
             };
             yield {
               type: "session.reasoning.ended",
+              location: { directory: "/test" },
               created: 160,
               data: {
                 sessionID: "session-1",
@@ -2172,6 +2208,7 @@ describe("OpenCode 2 package entrypoint", () => {
             await toolCalled;
             yield {
               type: "session.step.ended",
+              location: { directory: "/test" },
               created: 200,
               data: {
                 sessionID: "session-1",
@@ -2269,6 +2306,7 @@ describe("OpenCode 2 package entrypoint", () => {
       const registration = { dispose: vi.fn(() => Promise.resolve()) };
       const contextInput: unknown = {
         app: { version: "2.0.4" },
+        location: mockLocation("/test"),
         options: {},
         session: { hook: vi.fn(() => Promise.resolve(registration)) },
         tool: {
@@ -2285,6 +2323,7 @@ describe("OpenCode 2 package entrypoint", () => {
               await Promise.resolve();
               yield {
                 type: "session.step.started",
+                location: { directory: "/test" },
                 created: 100,
                 data: {
                   sessionID: "session-1",
@@ -2295,7 +2334,9 @@ describe("OpenCode 2 package entrypoint", () => {
               };
               yield {
                 type: "session.tool.input.started",
+                location: { directory: "/test" },
                 data: {
+                  sessionID: "session-1",
                   assistantMessageID: "assistant-1",
                   id: "call-1",
                   name: "read",
@@ -2304,7 +2345,9 @@ describe("OpenCode 2 package entrypoint", () => {
               for (let repeat = 0; repeat < 2; repeat++) {
                 yield {
                   type: "session.tool.called",
+                  location: { directory: "/test" },
                   data: {
+                    sessionID: "session-1",
                     assistantMessageID: "assistant-1",
                     id: "call-1",
                     input: { path: "README.md" },
@@ -2314,6 +2357,7 @@ describe("OpenCode 2 package entrypoint", () => {
               }
               yield {
                 type: "session.step.ended",
+                location: { directory: "/test" },
                 created: 200,
                 data: {
                   sessionID: "session-1",
@@ -2386,6 +2430,7 @@ describe("OpenCode 2 package entrypoint", () => {
     const registration = { dispose: vi.fn(() => Promise.resolve()) };
     const contextInput: unknown = {
       app: { version: "2.0.4" },
+      location: mockLocation("/test"),
       options: {},
       session: {
         hook: vi.fn((name: string, handler: typeof context) => {
