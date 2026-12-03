@@ -85,6 +85,7 @@ function createPluginContext(input: {
   storage?: PluginContext["storage"];
   getSession?: PluginContext["session"]["get"];
   options?: PluginContext["options"];
+  location?: PluginContext["location"];
 }) {
   const stored = new Map<
     string,
@@ -119,7 +120,7 @@ function createPluginContext(input: {
     event: { subscribe: input.subscribe },
     options: input.options ?? {},
     get location() {
-      return unexpectedApi();
+      return input.location ?? unexpectedApi();
     },
     get agent() {
       return unexpectedApi();
@@ -414,6 +415,186 @@ test.each([
     }
   }
 });
+
+test.each([true, false])(
+  "isolates V2 generations on a shared event stream (event location: %s)",
+  async (includeLocation) => {
+    const { spans, collectorErrors } = await createCollector();
+    const tokens = {
+      input: 10,
+      output: 5,
+      reasoning: 0,
+      cache: { read: 0, write: 0 },
+    };
+    const agent = Agent.ID.make("build");
+    const model = {
+      id: Model.ID.make("test-model"),
+      providerID: Provider.ID.make("test-provider"),
+    };
+    const locations = [
+      { directory: "/test/shared-a" },
+      { directory: "/test/shared-b" },
+    ];
+    const sessions = ["shared-a", "shared-b"].map((id) =>
+      Schema.decodeUnknownSync(SessionIDSchema)(id),
+    );
+    const started = Promise.withResolvers<undefined>();
+    const createProject = (
+      index: number,
+      storage?: PluginContext["storage"],
+    ) => {
+      const sessionHooks = createHookRegistry<SessionHookInputs>();
+      const toolHooks = createHookRegistry<ToolHookInputs>();
+      const finished = Promise.withResolvers<undefined>();
+      const tag = index === 0 ? "project:a" : "project:b";
+      const location = Schema.decodeUnknownSync(
+        Schema.declare(
+          (value): value is PluginContext["location"] =>
+            typeof value === "object" && value !== null,
+        ),
+      )({
+        ...locations[index],
+        project: {
+          id: "shared-project",
+          directory: "/test",
+          canonical: "/test",
+        },
+      });
+      const context = createPluginContext({
+        location,
+        storage,
+        options: { tags: [tag] },
+        sessionHook: sessionHooks.register,
+        toolHook: toolHooks.register,
+        getSession: ({ sessionID }) =>
+          Promise.resolve({
+            id: sessionID,
+            projectID: "shared-project",
+            cost: 0,
+            tokens,
+            time: { created: 1, updated: 1 },
+            location: locations[sessions.indexOf(sessionID)],
+          }),
+        subscribe: () => ({
+          async *[Symbol.asyncIterator]() {
+            try {
+              await started.promise;
+              for (const [i, sessionID] of sessions.entries()) {
+                const assistantMessageID = Schema.decodeUnknownSync(
+                  MessageIDSchema,
+                )(`${sessionID}-assistant`);
+                const envelope = includeLocation
+                  ? { location: locations[i] }
+                  : {};
+                yield {
+                  type: "session.step.started",
+                  id: `${sessionID}-started`,
+                  created: 1,
+                  ...envelope,
+                  durable: {
+                    aggregateID: sessionID,
+                    seq: 1,
+                    version: 1 as const,
+                  },
+                  data: { sessionID, assistantMessageID, agent, model },
+                };
+                yield {
+                  type: "session.step.ended",
+                  id: `${sessionID}-ended`,
+                  created: 2,
+                  ...envelope,
+                  durable: {
+                    aggregateID: sessionID,
+                    seq: 2,
+                    version: 1 as const,
+                  },
+                  data: {
+                    sessionID,
+                    assistantMessageID,
+                    finish: "stop",
+                    cost: 0,
+                    tokens,
+                  },
+                };
+                yield {
+                  type: "session.execution.succeeded",
+                  id: `${sessionID}-succeeded`,
+                  created: 3,
+                  ...envelope,
+                  durable: {
+                    aggregateID: sessionID,
+                    seq: 3,
+                    version: 1 as const,
+                  },
+                  data: { sessionID },
+                };
+              }
+            } finally {
+              finished.resolve(undefined);
+            }
+          },
+        }),
+      });
+      return { context, sessionHooks, finished, tag };
+    };
+    const a = createProject(0);
+    const b = createProject(1, a.context.storage);
+    const cleanupA = await LangfusePlugin.setup(a.context);
+    if (!cleanupA) {
+      throw new Error("Expected first plugin cleanup");
+    }
+    try {
+      const cleanupB = await LangfusePlugin.setup(b.context);
+      if (!cleanupB) {
+        throw new Error("Expected second plugin cleanup");
+      }
+      try {
+        for (const [i, project] of [a, b].entries()) {
+          await project.sessionHooks.run("prompt", {
+            sessionID: sessions[i],
+            messageID: Schema.decodeUnknownSync(MessageIDSchema)(
+              `${sessions[i]}-user`,
+            ),
+            prompt: { text: "Synthetic shared bus request" },
+            delivery: "steer",
+          });
+        }
+        started.resolve(undefined);
+        await Promise.all([a.finished.promise, b.finished.promise]);
+      } finally {
+        started.resolve(undefined);
+        await cleanupB();
+      }
+    } finally {
+      started.resolve(undefined);
+      await cleanupA();
+    }
+    expect(collectorErrors).toEqual([]);
+    const generations = spans.filter(
+      (span) => span.name === "opencode.generation",
+    );
+    expect(generations).toHaveLength(2);
+    for (const [i, project] of [a, b].entries()) {
+      const sessionSpans = spans.filter((span) =>
+        span.attributes.some(
+          (attribute) =>
+            attribute.key === "session.id" &&
+            attribute.value.stringValue === sessions[i],
+        ),
+      );
+      expect(
+        sessionSpans.filter((span) => span.name === "opencode.generation"),
+      ).toHaveLength(1);
+      for (const span of sessionSpans) {
+        expect(
+          span.attributes
+            .find((attribute) => attribute.key === "langfuse.trace.tags")
+            ?.value.arrayValue?.values.map((value) => value.stringValue),
+        ).toEqual([project.tag]);
+      }
+    }
+  },
+);
 
 test("keeps a second V2 generation alive across disposal and tag reload", async () => {
   const { spans, collectorErrors } = await createCollector();
