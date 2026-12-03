@@ -134,7 +134,7 @@ const LangfusePlugin = {
       }
     >();
 
-    let events: Promise<void> | undefined;
+    const eventTasks: Promise<void>[] = [];
     const dispose = async () => {
       abort.abort();
       try {
@@ -142,9 +142,7 @@ const LangfusePlugin = {
         const results = await Promise.allSettled(
           registrations.map(async (registration) => registration.dispose()),
         );
-        if (events !== undefined) {
-          await events;
-        }
+        await Promise.all(eventTasks);
         const failed = results.find((result) => result.status === "rejected");
         if (failed?.status === "rejected") {
           throw new Error("Langfuse hook disposal failed", {
@@ -313,7 +311,7 @@ const LangfusePlugin = {
       }),
     );
 
-    events = (async () => {
+    const events = (async () => {
       try {
         for await (const event of ctx.event.subscribe({
           signal: abort.signal,
@@ -506,6 +504,7 @@ const LangfusePlugin = {
         }
       }
     })();
+    eventTasks.push(events);
 
     return disposeOnce;
   },

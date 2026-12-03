@@ -458,6 +458,7 @@ test("keeps a second V2 generation alive across disposal and tag reload", async 
           if (!(signal instanceof AbortSignal)) {
             throw new Error("Expected an abort signal from plugin setup");
           }
+          const isAborted = () => signal.aborted;
           // Unblock the synthetic producer even if an assertion fails.
           const release = () => {
             prompted.resolve(undefined);
@@ -466,7 +467,7 @@ test("keeps a second V2 generation alive across disposal and tag reload", async 
           signal.addEventListener("abort", release, { once: true });
           try {
             await prompted.promise;
-            if (signal.aborted) {
+            if (isAborted()) {
               return;
             }
             yield {
@@ -478,7 +479,7 @@ test("keeps a second V2 generation alive across disposal and tag reload", async 
             };
             started.resolve(undefined);
             await finish.promise;
-            if (signal.aborted) {
+            if (isAborted()) {
               return;
             }
             yield {
@@ -621,12 +622,12 @@ test("exports correctly across 50 V2 setup and disposal cycles", async () => {
     cache: { read: 0, write: 0 },
   };
   for (let cycle = 0; cycle < 50; cycle += 1) {
-    const tag = `project:cycle-${cycle % 2}`;
+    const tag = `project:cycle-${String(cycle % 2)}`;
     const sessionID = Schema.decodeUnknownSync(SessionIDSchema)(
-      `reload-cycle-${cycle}`,
+      `reload-cycle-${String(cycle)}`,
     );
     const messageID = Schema.decodeUnknownSync(MessageIDSchema)(
-      `reload-cycle-user-${cycle}`,
+      `reload-cycle-user-${String(cycle)}`,
     );
     const sessionHooks = createHookRegistry<SessionHookInputs>();
     const toolHooks = createHookRegistry<ToolHookInputs>();
@@ -1865,7 +1866,9 @@ describe("OpenCode 2 package entrypoint", () => {
     );
     try {
       await disposalStarted.promise;
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
       expect(runtime.shutdown).not.toHaveBeenCalled();
     } finally {
       releaseDisposal.resolve(undefined);
