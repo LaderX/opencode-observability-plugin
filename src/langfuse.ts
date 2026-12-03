@@ -346,7 +346,9 @@ export class LangfuseClient {
         });
       }
       observation.span.end(
-        interruption === undefined ? undefined : new Date(interruption.completed),
+        interruption === undefined
+          ? undefined
+          : new Date(interruption.completed),
       );
     }
 

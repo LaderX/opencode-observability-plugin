@@ -2049,7 +2049,11 @@ test.each([
             if (scenario !== "provider-only") {
               await toolHooks.run("execute.before", call);
             }
-            if (scenario === "hook-first" || hookInterrupted || notInterrupted) {
+            if (
+              scenario === "hook-first" ||
+              hookInterrupted ||
+              notInterrupted
+            ) {
               await toolHooks.run("execute.after", after);
             }
             const pendingAfter =
