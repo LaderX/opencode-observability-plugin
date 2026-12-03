@@ -2043,9 +2043,8 @@ test.each(["missing-after", "hook-first", "event-first", "success-only"])(
       expect(tools[0].status).toEqual({ code: 2, message: output });
     }
     if (scenario !== "hook-first") {
-      expect(tools[0].endTimeUnixNano).toBe(
-        String(BigInt(completed) * 1000000n),
-      );
+      const expectedEnd = String(BigInt(completed) * 1000000n);
+      expect(tools[0].endTimeUnixNano).toBe(expectedEnd);
     }
     const turns = spans.filter((span) => span.name === "opencode.turn");
     expect(turns).toHaveLength(1);
