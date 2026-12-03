@@ -584,7 +584,7 @@ test.each([
     if (restoreTurn) {
       await b.context.storage.set(
         `langfuse.observability/tracing/${PLUGIN_VERSION}/${sessions[1]}/turn`,
-        JSON.stringify({ turn: restoredTurn }),
+        JSON.stringify({ turn: restoredTurn, turnStartedAt: 1 }),
       );
     }
     const cleanupA = await LangfusePlugin.setup(a.context);
@@ -1366,7 +1366,12 @@ test.each([
   expect(collectorErrors).toEqual([]);
   const tools = spans.filter((span) => span.name === "shell");
   expect(tools).toHaveLength(1);
-  expect(tools[0].parentSpanId).toBeUndefined();
+  const partialTurn = spans.find((span) => span.name === "opencode.turn");
+  expect(partialTurn).toBeDefined();
+  expect(tools[0].parentSpanId).toBe(partialTurn?.spanId);
+  expect(
+    spans.filter((span) => span.name === "opencode.generation"),
+  ).toHaveLength(0);
   expect(
     getJsonAttribute(tools[0], "langfuse.observation.output"),
   ).toMatchObject({ content: "/project" });
@@ -2141,6 +2146,7 @@ const runtime = vi.hoisted(() => ({
   createLangfuseRuntime: vi.fn(),
   getTraceContext: vi.fn(() => ({})),
   restoreTraceContext: vi.fn(),
+  startPartialTurn: vi.fn(() => false),
   traceUserPrompt: vi.fn(),
   setGenerationInputSnapshot: vi.fn(),
   rememberToolCall: vi.fn(),
@@ -2213,7 +2219,10 @@ describe("OpenCode 2 package entrypoint", () => {
     const contextInput: unknown = {
       app: { version: "2.0.4" },
       location: mockLocation("/test"),
-      storage: { get: () => Promise.resolve(undefined) },
+      storage: {
+        get: () => Promise.resolve(undefined),
+        remove: () => Promise.resolve(),
+      },
       options: {},
       session: { hook: vi.fn(() => Promise.resolve(registration)) },
       tool: { hook: vi.fn(() => Promise.resolve(registration)) },
@@ -2358,7 +2367,10 @@ describe("OpenCode 2 package entrypoint", () => {
     const contextInput: unknown = {
       app: { version: "2.0.4" },
       location: mockLocation("/test"),
-      storage: { get: () => Promise.resolve(undefined) },
+      storage: {
+        get: () => Promise.resolve(undefined),
+        remove: () => Promise.resolve(),
+      },
       options: {},
       session: { hook: vi.fn(() => Promise.resolve(registration)) },
       tool: { hook: vi.fn(() => Promise.resolve(registration)) },
@@ -2414,7 +2426,10 @@ describe("OpenCode 2 package entrypoint", () => {
     const contextInput: unknown = {
       app: { version: "2.0.4" },
       location: mockLocation("/test"),
-      storage: { get: () => Promise.resolve(undefined) },
+      storage: {
+        get: () => Promise.resolve(undefined),
+        remove: () => Promise.resolve(),
+      },
       options: {},
       session: {
         get: () => Promise.resolve({ parentID: undefined }),
@@ -2571,7 +2586,10 @@ describe("OpenCode 2 package entrypoint", () => {
       const contextInput: unknown = {
         app: { version: "2.0.4" },
         location: mockLocation("/test"),
-        storage: { get: () => Promise.resolve(undefined) },
+        storage: {
+          get: () => Promise.resolve(undefined),
+          remove: () => Promise.resolve(),
+        },
         options: {},
         session: { hook: vi.fn(() => Promise.resolve(registration)) },
         tool: {
@@ -2696,7 +2714,10 @@ describe("OpenCode 2 package entrypoint", () => {
     const contextInput: unknown = {
       app: { version: "2.0.4" },
       location: mockLocation("/test"),
-      storage: { get: () => Promise.resolve(undefined) },
+      storage: {
+        get: () => Promise.resolve(undefined),
+        remove: () => Promise.resolve(),
+      },
       options: {},
       session: {
         hook: vi.fn((name: string, handler: typeof context) => {

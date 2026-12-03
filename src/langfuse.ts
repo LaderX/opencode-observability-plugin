@@ -35,6 +35,7 @@ function getCostAttributes(cost: number) {
 
 export class LangfuseClient {
   readonly baseUrl: string;
+  private readonly instanceID: string;
   readonly forceFlush: Effect.Effect<void, unknown>;
   readonly shutdown: Effect.Effect<void, unknown>;
   private readonly traceState: LangfuseTraceState;
@@ -45,11 +46,13 @@ export class LangfuseClient {
 
   constructor(input: {
     baseUrl: string;
+    instanceID: string;
     traceState: LangfuseTraceState;
     forceFlush: Effect.Effect<void, unknown>;
     shutdown: Effect.Effect<void, unknown>;
   }) {
     this.baseUrl = input.baseUrl;
+    this.instanceID = input.instanceID;
     this.traceState = input.traceState;
     this.forceFlush = input.forceFlush;
     this.shutdown = input.shutdown;
@@ -93,6 +96,10 @@ export class LangfuseClient {
             },
           }
         : {}),
+      ...(turn?.startedAt !== undefined
+        ? { turnStartedAt: turn.startedAt }
+        : {}),
+      ...(turn?.partial === true ? { partialTurn: true } : {}),
       ...(generationContext
         ? {
             generation: {
@@ -117,6 +124,8 @@ export class LangfuseClient {
       this.traceState.latestTurnObservationsBySession.set(input.sessionID, {
         sessionID: input.sessionID,
         span: trace.wrapSpanContext(input.context.turn),
+        startedAt: input.context.turnStartedAt,
+        partial: input.context.partialTurn,
       });
     }
     if (input.context.generation && input.messageID != null) {
@@ -127,6 +136,44 @@ export class LangfuseClient {
         );
       }
     }
+  }
+
+  // A missing user prompt must not prevent recording an observed operation.
+  startPartialTurn(input: {
+    sessionID: string;
+    trigger: string;
+    startedAt: number;
+  }) {
+    if (this.getTurnObservation(input.sessionID, undefined)) {
+      return false;
+    }
+
+    this.traceState.abortedSessions.delete(input.sessionID);
+    this.traceState.generationParentSpans.delete(input.sessionID);
+    this.traceState.pendingUserMessageIdsBySession.delete(input.sessionID);
+    const span = this.traceState.tracer.startSpan("opencode.turn", {
+      attributes: {
+        "langfuse.observation.type": "agent",
+        "langfuse.internal.is_app_root": true,
+        "session.id": input.sessionID,
+        "langfuse.observation.metadata": JSON.stringify({
+          partialTrace: true,
+          recoveryReason: "missing_parent_context",
+          recoveryTrigger: input.trigger,
+        }),
+      },
+      startTime: new Date(input.startedAt),
+    });
+    this.traceState.latestTurnObservationsBySession.set(input.sessionID, {
+      span,
+      sessionID: input.sessionID,
+      startedAt: input.startedAt,
+      partial: true,
+    });
+    console.warn(
+      `[Langfuse] Starting partial trace: parent context unavailable; sessionId=${input.sessionID} instanceId=${this.instanceID} traceId=${span.spanContext().traceId}`,
+    );
+    return true;
   }
 
   clearSessionTraceState(sessionID: string) {
@@ -662,6 +709,7 @@ export class LangfuseClient {
     );
     const parentSpan = this.getSessionParentSpan(input.sessionID);
     const startTurn = () => {
+      const startedAt = Date.now();
       const span = this.traceState.tracer.startSpan(
         "opencode.turn",
         {
@@ -690,6 +738,7 @@ export class LangfuseClient {
         span,
         sessionID: input.sessionID,
         messageID: input.messageID,
+        startedAt,
       } satisfies TurnObservation;
 
       if (input.messageID != null) {
@@ -1258,7 +1307,8 @@ export class LangfuseClient {
       return;
     }
 
-    if (!this.getTurnObservation(sessionID, undefined)) {
+    const turn = this.getTurnObservation(sessionID, undefined);
+    if (!turn || turn.partial === true) {
       return;
     }
 
@@ -1328,12 +1378,16 @@ export class LangfuseClient {
     fn: () => T,
     messageID?: string,
   ) {
+    const turn = this.getTurnObservation(sessionID, undefined);
     const parentSpan =
       (messageID != null
         ? this.traceState.generationSpansByMessageId.get(messageID)
         : undefined) ??
-      this.traceState.activeGenerationSteps.get(sessionID)?.span ??
-      this.traceState.generationParentSpans.get(sessionID);
+      (turn?.partial === true && messageID != null
+        ? turn.span
+        : (this.traceState.activeGenerationSteps.get(sessionID)?.span ??
+          this.traceState.generationParentSpans.get(sessionID) ??
+          (turn?.partial === true ? turn.span : undefined)));
 
     return parentSpan
       ? context.with(trace.setSpan(context.active(), parentSpan), fn)
@@ -1959,6 +2013,8 @@ export type TurnObservation = {
   span: ApiSpan;
   sessionID: string;
   messageID?: string;
+  startedAt?: number;
+  partial?: boolean;
 };
 
 export type ToolObservation = {
@@ -2005,9 +2061,8 @@ const makeTagsSpanProcessor = (tags: string[]) =>
     forceFlush: () => Promise.resolve(),
   }) satisfies SpanProcessor;
 
-const makePluginIdentitySpanProcessor = () => {
-  const instanceID = randomUUID();
-  return {
+const makePluginIdentitySpanProcessor = (instanceID: string) =>
+  ({
     onStart: (span: Span) => {
       span.setAttribute("langfuse.plugin.version", PLUGIN_VERSION);
       span.setAttribute(
@@ -2018,8 +2073,7 @@ const makePluginIdentitySpanProcessor = () => {
     onEnd: () => undefined,
     shutdown: () => Promise.resolve(),
     forceFlush: () => Promise.resolve(),
-  } satisfies SpanProcessor;
-};
+  }) satisfies SpanProcessor;
 
 const makeOpencodeVersionSpanProcessor = (version: string) =>
   ({
@@ -2064,6 +2118,7 @@ export const createLangfuseClient = (input: {
 }) =>
   Effect.sync(() => {
     const tracerName = "opencode-langfuse-plugin";
+    const instanceID = randomUUID();
     const processor = new LangfuseSpanProcessor({
       publicKey: input.publicKey,
       secretKey: input.secretKey,
@@ -2082,7 +2137,7 @@ export const createLangfuseClient = (input: {
             : null,
         ),
       spanProcessors: [
-        makePluginIdentitySpanProcessor(),
+        makePluginIdentitySpanProcessor(instanceID),
         ...(input.opencodeVersion != null
           ? [makeOpencodeVersionSpanProcessor(input.opencodeVersion)]
           : []),
@@ -2124,6 +2179,7 @@ export const createLangfuseClient = (input: {
     let shutdownPromise: Promise<void> | undefined;
     return new LangfuseClient({
       baseUrl: input.baseUrl,
+      instanceID,
       traceState,
       forceFlush: Effect.tryPromise(() => processor.forceFlush()),
       shutdown: Effect.tryPromise(

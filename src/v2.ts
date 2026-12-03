@@ -18,6 +18,8 @@ const TraceContextSchema = Schema.fromJsonString(
   Schema.Struct({
     turn: Schema.optional(SpanContextSchema),
     generation: Schema.optional(SpanContextSchema),
+    turnStartedAt: Schema.optional(Schema.Number),
+    partialTurn: Schema.optional(Schema.Boolean),
   }),
 );
 const PLUGIN_ID = "langfuse.observability";
@@ -87,18 +89,56 @@ const LangfusePlugin = {
       messageID: string | undefined,
     ) => {
       try {
+        if (
+          messageID === undefined &&
+          langfuse.getTraceContext(sessionID, undefined).turn
+        ) {
+          return;
+        }
         const key =
           messageID !== undefined ? `generation/${messageID}` : "turn";
         const stored = await ctx.storage.get(
           `${traceStoragePrefix}/${sessionID}/${key}`,
         );
-        if (stored !== undefined) {
-          langfuse.restoreTraceContext({
-            sessionID,
-            messageID,
-            context: Schema.decodeUnknownSync(TraceContextSchema)(stored),
-          });
+        if (stored === undefined) {
+          return;
         }
+        const context = Schema.decodeUnknownSync(TraceContextSchema)(stored);
+        if (!context.turn) {
+          return;
+        }
+        const active = langfuse.getTraceContext(sessionID, undefined).turn;
+        if (active) {
+          if (
+            active.traceId !== context.turn.traceId ||
+            active.spanId !== context.turn.spanId
+          ) {
+            return;
+          }
+        } else {
+          // A legacy or completed turn cannot safely parent a new operation.
+          // Compare against the host's last terminal execution, even if it
+          // occurred while the plugin was not active.
+          if (context.turnStartedAt === undefined) {
+            return;
+          }
+          const session = await ctx.session.get({ sessionID });
+          if (
+            session.time.idle !== undefined &&
+            session.time.idle >= context.turnStartedAt
+          ) {
+            return;
+          }
+          const latest = langfuse.getTraceContext(sessionID, undefined).turn;
+          if (
+            latest &&
+            (latest.traceId !== context.turn.traceId ||
+              latest.spanId !== context.turn.spanId)
+          ) {
+            return;
+          }
+        }
+        langfuse.restoreTraceContext({ sessionID, messageID, context });
       } catch (error) {
         console.warn(
           `Langfuse parent context restore failed: ${String(error)}`,
@@ -122,6 +162,30 @@ const LangfusePlugin = {
       } catch (error) {
         console.warn(
           `Langfuse parent context persistence failed: ${String(error)}`,
+        );
+      }
+    };
+
+    const ensureTurn = async (
+      sessionID: string,
+      trigger: string,
+      startedAt: number,
+      messageID?: string,
+    ) => {
+      await restoreTraceContext(sessionID, undefined);
+      if (messageID !== undefined) {
+        await restoreTraceContext(sessionID, messageID);
+      }
+      if (langfuse.startPartialTurn({ sessionID, trigger, startedAt })) {
+        await persistTraceContext(sessionID, undefined);
+      }
+    };
+    const retireTurn = async (sessionID: string) => {
+      try {
+        await ctx.storage.remove(`${traceStoragePrefix}/${sessionID}/turn`);
+      } catch (error) {
+        console.warn(
+          `Langfuse parent context cleanup failed: ${String(error)}`,
         );
       }
     };
@@ -296,8 +360,12 @@ const LangfusePlugin = {
     await register(() =>
       ctx.tool.hook("execute.before", async (input) => {
         rememberOwnership(input.sessionID, true);
-        await restoreTraceContext(input.sessionID, input.messageID);
-        await restoreTraceContext(input.sessionID, undefined);
+        await ensureTurn(
+          input.sessionID,
+          "tool.execute.before",
+          Date.now(),
+          input.messageID,
+        );
         const content = generationDetails.get(input.messageID)?.content;
         if (
           content &&
@@ -338,8 +406,12 @@ const LangfusePlugin = {
     await register(() =>
       ctx.tool.hook("execute.after", async (input) => {
         rememberOwnership(input.sessionID, true);
-        await restoreTraceContext(input.sessionID, input.messageID);
-        await restoreTraceContext(input.sessionID, undefined);
+        await ensureTurn(
+          input.sessionID,
+          "tool.execute.after",
+          Date.now(),
+          input.messageID,
+        );
         if (input.status === "error") {
           langfuse.traceToolError({
             sessionID: input.sessionID,
@@ -431,7 +503,7 @@ const LangfusePlugin = {
           }
 
           if (event.type === "session.step.started") {
-            await restoreTraceContext(event.data.sessionID, undefined);
+            await ensureTurn(event.data.sessionID, event.type, event.created);
             generationDetails.set(event.data.assistantMessageID, {
               sessionID: event.data.sessionID,
               agent: event.data.agent,
@@ -530,6 +602,7 @@ const LangfusePlugin = {
           }
 
           if (event.type === "session.step.failed") {
+            await ensureTurn(event.data.sessionID, event.type, event.created);
             langfuse.traceFailedGenerationStep({
               id: event.id,
               sessionID: event.data.sessionID,
@@ -541,6 +614,7 @@ const LangfusePlugin = {
           }
 
           if (event.type === "session.retry.scheduled") {
+            await ensureTurn(event.data.sessionID, event.type, event.created);
             langfuse.traceEvent({
               id: event.id,
               sessionID: event.data.sessionID,
@@ -564,6 +638,8 @@ const LangfusePlugin = {
                 generationDetails.delete(messageID);
               }
             }
+            userMessageIDs.delete(event.data.sessionID);
+            await retireTurn(event.data.sessionID);
             await Effect.runPromise(langfuse.forceFlush);
           }
 
@@ -579,6 +655,8 @@ const LangfusePlugin = {
                 generationDetails.delete(messageID);
               }
             }
+            userMessageIDs.delete(event.data.sessionID);
+            await retireTurn(event.data.sessionID);
             await Effect.runPromise(langfuse.forceFlush);
           }
 
