@@ -473,7 +473,7 @@ test.each([true, false])(
             cost: 0,
             tokens,
             time: { created: 1, updated: 1 },
-            location: locations[sessions.indexOf(sessionID)],
+            location: locations[sessions.findIndex((id) => id === sessionID)],
           }),
         subscribe: () => ({
           async *[Symbol.asyncIterator]() {
