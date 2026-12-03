@@ -681,6 +681,197 @@ test.each([
   },
 );
 
+test.each(["missing", "stale", "legacy"])(
+  "captures a partial V2 turn without a trustworthy parent (%s)",
+  async (storedParent) => {
+    const { spans, collectorErrors } = await createCollector();
+    const warning = vi
+      .spyOn(console, "warn")
+      .mockImplementation(() => undefined);
+    onTestFinished(() => {
+      warning.mockRestore();
+    });
+    const sessionHooks = createHookRegistry<SessionHookInputs>();
+    const toolHooks = createHookRegistry<ToolHookInputs>();
+    const ready = Promise.withResolvers<undefined>();
+    const finished = Promise.withResolvers<undefined>();
+    const sessionID =
+      Schema.decodeUnknownSync(SessionIDSchema)("partial-session");
+    const agent = Agent.ID.make("build");
+    const model = {
+      id: Model.ID.make("test-model"),
+      providerID: Provider.ID.make("test-provider"),
+    };
+    const tokens = {
+      input: 10,
+      output: 5,
+      reasoning: 0,
+      cache: { read: 0, write: 0 },
+    };
+    const context = createPluginContext({
+      sessionHook: sessionHooks.register,
+      toolHook: toolHooks.register,
+      getSession: ({ sessionID }) =>
+        Promise.resolve({
+          id: sessionID,
+          projectID: "test-project",
+          cost: 0,
+          tokens,
+          time: { created: 1, updated: 100, idle: 100 },
+          location: { directory: "/test" },
+        }),
+      subscribe: () => ({
+        async *[Symbol.asyncIterator]() {
+          await ready.promise;
+          for (let i = 0; i < 3; i++) {
+            if (i === 2) {
+              await sessionHooks.run("prompt", {
+                sessionID,
+                messageID: Schema.decodeUnknownSync(MessageIDSchema)(
+                  "next-user",
+                ),
+                prompt: { text: "Next normal turn" },
+                delivery: "steer",
+              });
+            }
+            const assistantMessageID = Schema.decodeUnknownSync(
+              MessageIDSchema,
+            )(`partial-generation-${String(i)}`);
+            await sessionHooks.run("context", {
+              sessionID,
+              agent,
+              model,
+              system: [{ type: "text", text: "Observed system" }],
+              messages: [],
+              tools: {},
+              options: {},
+            });
+            yield {
+              type: "session.step.started",
+              id: `${assistantMessageID}-started`,
+              created: Date.now(),
+              durable: {
+                aggregateID: sessionID,
+                seq: i * 4 + 1,
+                version: 1 as const,
+              },
+              data: { sessionID, assistantMessageID, agent, model },
+            };
+            yield {
+              type: "session.step.ended",
+              id: `${assistantMessageID}-ended`,
+              created: Date.now(),
+              durable: {
+                aggregateID: sessionID,
+                seq: i * 4 + 2,
+                version: 1 as const,
+              },
+              data: {
+                sessionID,
+                assistantMessageID,
+                finish: "stop",
+                cost: 0.01,
+                tokens,
+              },
+            };
+            if (i > 0) {
+              yield {
+                type: "session.execution.succeeded",
+                id: `partial-succeeded-${String(i)}`,
+                created: Date.now(),
+                durable: {
+                  aggregateID: sessionID,
+                  seq: i * 4 + 3,
+                  version: 1 as const,
+                },
+                data: { sessionID },
+              };
+            }
+          }
+          finished.resolve(undefined);
+        },
+      }),
+    });
+    const oldTraceId = "1234567890abcdef1234567890abcdef";
+    const turnKey = `langfuse.observability/tracing/${PLUGIN_VERSION}/${sessionID}/turn`;
+    if (storedParent !== "missing") {
+      await context.storage.set(
+        turnKey,
+        JSON.stringify({
+          turn: {
+            traceId: oldTraceId,
+            spanId: "1234567890abcdef",
+            traceFlags: 1,
+          },
+          ...(storedParent === "stale" ? { turnStartedAt: 50 } : {}),
+        }),
+      );
+    }
+    const cleanup = await LangfusePlugin.setup(context);
+    try {
+      ready.resolve(undefined);
+      await finished.promise;
+    } finally {
+      await cleanup?.();
+    }
+
+    expect(collectorErrors).toEqual([]);
+    const turns = spans.filter((span) => span.name === "opencode.turn");
+    expect(turns).toHaveLength(2);
+    const partial = turns.find((span) =>
+      JSON.stringify(
+        getJsonAttribute(span, "langfuse.observation.metadata"),
+      ).includes('"partialTrace":true'),
+    );
+    if (!partial) {
+      throw new Error("Expected a partial turn");
+    }
+    expect(partial.traceId).not.toBe(oldTraceId);
+    expect(
+      getJsonAttribute(partial, "langfuse.observation.metadata"),
+    ).toMatchObject({
+      partialTrace: true,
+      recoveryReason: "missing_parent_context",
+      recoveryTrigger: "session.step.started",
+    });
+    expect(
+      partial.attributes.some(
+        (attribute) => attribute.key === "langfuse.observation.input",
+      ),
+    ).toBe(false);
+    const generations = spans.filter(
+      (span) => span.name === "opencode.generation",
+    );
+    expect(generations).toHaveLength(3);
+    const partialGenerations = generations.filter(
+      (span) => span.traceId === partial.traceId,
+    );
+    expect(partialGenerations).toHaveLength(2);
+    for (const generation of partialGenerations) {
+      expect(generation.parentSpanId).toBe(partial.spanId);
+      expect(
+        getJsonAttribute(generation, "langfuse.observation.usage_details"),
+      ).toMatchObject({ input: 10, output: 5, total: 15 });
+      expect(
+        getJsonAttribute(generation, "langfuse.observation.input"),
+      ).toMatchObject({
+        system: [{ type: "text", text: "Observed system" }],
+      });
+    }
+    const userEvents = spans.filter(
+      (span) => span.name === "opencode.message.user",
+    );
+    expect(userEvents).toHaveLength(1);
+    expect(userEvents[0].traceId).not.toBe(partial.traceId);
+    expect(
+      warning.mock.calls.filter(([message]) =>
+        String(message).includes("Starting partial trace"),
+      ),
+    ).toHaveLength(1);
+    expect(await context.storage.get(turnKey)).toBeUndefined();
+  },
+);
+
 test("keeps a second V2 generation alive across disposal and tag reload", async () => {
   const { spans, collectorErrors } = await createCollector();
   const tokens = {
