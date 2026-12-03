@@ -34,6 +34,7 @@ function getCostAttributes(cost: number) {
 export class LangfuseClient {
   readonly baseUrl: string;
   readonly forceFlush: Effect.Effect<void, unknown>;
+  readonly shutdown: Effect.Effect<void, unknown>;
   private readonly traceState: LangfuseTraceState;
   private readonly assistantParents = new Map<
     string,
@@ -44,10 +45,12 @@ export class LangfuseClient {
     baseUrl: string;
     traceState: LangfuseTraceState;
     forceFlush: Effect.Effect<void, unknown>;
+    shutdown: Effect.Effect<void, unknown>;
   }) {
     this.baseUrl = input.baseUrl;
     this.traceState = input.traceState;
     this.forceFlush = input.forceFlush;
+    this.shutdown = input.shutdown;
   }
 
   clearTraceState() {
@@ -2110,9 +2113,13 @@ export const createLangfuseClient = (input: {
       pendingUserMessageIdsBySession: new Map<string, string>(),
     };
 
+    let shutdownPromise: Promise<void> | undefined;
     return new LangfuseClient({
       baseUrl: input.baseUrl,
       traceState,
       forceFlush: Effect.tryPromise(() => processor.forceFlush()),
+      shutdown: Effect.tryPromise(
+        () => (shutdownPromise ??= provider.shutdown()),
+      ),
     });
   });

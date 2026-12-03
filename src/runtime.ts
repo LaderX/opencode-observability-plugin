@@ -11,7 +11,7 @@ import {
   type SynchronizedRef as SynchronizedRefType,
 } from "effect";
 
-import { createLangfuseClient, type LangfuseClient } from "./langfuse.js";
+import { createLangfuseClient } from "./langfuse.js";
 
 const TagsArraySchema = Schema.Array(Schema.NonEmptyString);
 
@@ -104,22 +104,14 @@ const loadLangfuseCredentials = Effect.gen(function* () {
 });
 
 /**
- * opencode disposes and re-creates plugin instances inside the same process
- * (e.g. when the effective config changes) while the OTel tracer provider is
- * registered process-wide and cannot be registered a second time. Spans are
- * exported by that first provider, so a re-created instance has to keep using
- * the client that owns it: flushing or shutting down a second provider would
- * silently drop the session.
- *
- * Symbol.for keeps the owner stable if the package is loaded more than once.
+ * Only the process-wide connection settings are shared. Keep them stable so
+ * a re-created plugin cannot restore a stored trace into a different Langfuse
+ * destination. Tags and trace state belong to individual plugin instances.
+ * Each instance owns a private, unregistered tracer provider.
  */
 type SharedClientState =
   | { readonly _tag: "Empty" }
-  | {
-      readonly _tag: "Ready";
-      readonly client: LangfuseClient;
-      readonly key: string;
-    };
+  | { readonly _tag: "Ready"; readonly key: string };
 
 declare global {
   var langfuseOpencodeRuntimeState:
@@ -133,7 +125,7 @@ export const createLangfuseRuntime = (input: {
 }) =>
   Effect.gen(function* () {
     const credentials = yield* loadLangfuseCredentials;
-    const clientInput = {
+    const connectionInput = {
       publicKey: credentials.publicKey,
       secretKey: credentials.secretKey,
       baseUrl:
@@ -147,12 +139,15 @@ export const createLangfuseRuntime = (input: {
         "development",
       userId: credentials.userId ?? process.env.LANGFUSE_USER_ID,
       serviceName: credentials.serviceName ?? process.env.LANGFUSE_SERVICE_NAME,
+    };
+    const clientInput = {
+      ...connectionInput,
       // Plugin options win over the config file, mirroring how environment
       // variables override it for the other settings.
       tags: input.tags ?? credentials.tags?.slice(),
       opencodeVersion: input.opencodeVersion,
     } satisfies Parameters<typeof createLangfuseClient>[0];
-    const cacheKey = JSON.stringify(clientInput);
+    const cacheKey = JSON.stringify(connectionInput);
     const sharedClientState =
       globalThis.langfuseOpencodeRuntimeState ??
       Effect.runSync(
@@ -162,23 +157,18 @@ export const createLangfuseRuntime = (input: {
 
     return yield* SynchronizedRef.modifyEffect(sharedClientState, (state) =>
       Effect.gen(function* () {
-        if (state._tag === "Ready") {
-          if (state.key !== cacheKey) {
-            return yield* Effect.fail(
-              new ChangedLangfuseConfiguration({
-                message:
-                  "Langfuse configuration changed while the process-wide OpenTelemetry provider is active; restart OpenCode to apply it",
-              }),
-            );
-          }
-
-          return [state.client, state] as const;
+        if (state._tag === "Ready" && state.key !== cacheKey) {
+          return yield* Effect.fail(
+            new ChangedLangfuseConfiguration({
+              message:
+                "Langfuse connection configuration changed; restart OpenCode to apply it",
+            }),
+          );
         }
 
         const client = yield* createLangfuseClient(clientInput);
         const nextState = {
           _tag: "Ready",
-          client,
           key: cacheKey,
         } as const satisfies SharedClientState;
 

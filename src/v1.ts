@@ -73,9 +73,7 @@ const eventHook = (event: OpencodeEvent) =>
     if (event.type === "server.instance.disposed") {
       finalizeSessionTracing();
 
-      // The tracer provider is process-wide and cannot be registered twice,
-      // so an instance disposal must not tear it down (see runtime.ts).
-      yield* langfuse.forceFlush;
+      yield* langfuse.shutdown;
     }
 
     if (event.type === "session.created" || event.type === "session.updated") {
@@ -398,7 +396,7 @@ const main = (tags: string[] | undefined) =>
       dispose: () =>
         runHook(
           "dispose",
-          finalizeTracing.pipe(Effect.andThen(langfuse.forceFlush)),
+          finalizeTracing.pipe(Effect.andThen(langfuse.shutdown)),
         ),
 
       event: ({ event }) => runHook("event", eventHook(event)),

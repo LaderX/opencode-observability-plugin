@@ -64,16 +64,15 @@ describe("Langfuse runtime", () => {
     ]);
   });
 
-  test("creates one shared client for concurrent initialization", async () => {
-    const client = { id: "shared-client" };
+  test("creates independent clients for concurrent initialization and reload", async () => {
     let clientCreations = 0;
 
     vi.doMock("../../src/langfuse.js", () => ({
       createLangfuseClient: () =>
         Effect.gen(function* () {
-          clientCreations += 1;
+          const id = ++clientCreations;
           yield* Effect.sleep("10 millis");
-          return client;
+          return { id };
         }),
     }));
 
@@ -87,16 +86,15 @@ describe("Langfuse runtime", () => {
       }),
     );
 
-    expect(clientCreations).toBe(1);
-    expect(clients[0]).toBe(client);
-    expect(clients[1]).toBe(client);
+    expect(clientCreations).toBe(2);
+    expect(clients[0]).not.toBe(clients[1]);
 
     vi.resetModules();
     const reloadedRuntime = await import("../../src/runtime.js");
     expect(
       await Effect.runPromise(reloadedRuntime.createLangfuseRuntime({})),
-    ).toBe(client);
-    expect(clientCreations).toBe(1);
+    ).not.toBe(clients[0]);
+    expect(clientCreations).toBe(3);
 
     process.env.LANGFUSE_SECRET_KEY = "sk-changed";
     const error = await Effect.runPromise(
@@ -137,7 +135,6 @@ describe("Langfuse runtime", () => {
     const { createLangfuseRuntime } = await import("../../src/runtime.js");
 
     await Effect.runPromise(createLangfuseRuntime({}));
-    globalThis.langfuseOpencodeRuntimeState = undefined;
     await Effect.runPromise(createLangfuseRuntime({ tags: ["from-options"] }));
 
     expect(clientInputs.map((input) => input.tags)).toEqual([

@@ -582,8 +582,7 @@ beforeEach(async () => {
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
-    // The process-wide tracer retains its endpoint across plugin instances.
-    // Rebind the same port, but give each test a new collector and connections.
+    // Keep the connection configuration stable across collector restarts.
     server.listen(collectorPort ?? 0, "127.0.0.1", () => {
       resolve();
     });
@@ -3336,9 +3335,7 @@ describe("built plugin", { concurrent: false }, () => {
   });
 
   test("keeps exporting spans after the instance is disposed and re-created", async () => {
-    // opencode disposes and re-creates plugin instances inside the same process
-    // (for example when the effective config changes) while the OTel tracer
-    // provider is registered process-wide. Exporting must survive that.
+    // Exporting must survive plugin replacement inside the same process.
     const runTurn = async (sessionID: string) => {
       await sendUserMessage({
         sessionID,
@@ -3368,7 +3365,7 @@ describe("built plugin", { concurrent: false }, () => {
 
     try {
       await expect(createHooks(collectorBaseUrl)).rejects.toThrow(
-        "Langfuse configuration changed while the process-wide OpenTelemetry provider is active; restart OpenCode to apply it",
+        "Langfuse connection configuration changed; restart OpenCode to apply it",
       );
     } finally {
       process.env.LANGFUSE_SECRET_KEY = "sk-test";

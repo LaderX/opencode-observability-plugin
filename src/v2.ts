@@ -463,20 +463,23 @@ const LangfusePlugin = {
       }
     })();
 
-    return async () => {
+    const dispose = async () => {
       abort.abort();
-      await Promise.all(
-        registrations.map((registration) => registration.dispose()),
-      );
-      await events;
-      langfuse.endActiveToolObservations();
-      langfuse.endActiveGenerationSteps();
-      langfuse.endActiveTurnObservations();
-      langfuse.clearTraceState();
-      // The tracer provider is process-wide and cannot be registered twice,
-      // so an instance disposal must not tear it down (see runtime.ts).
-      await Effect.runPromise(langfuse.forceFlush);
+      try {
+        await Promise.all(
+          registrations.map((registration) => registration.dispose()),
+        );
+        await events;
+      } finally {
+        langfuse.endActiveToolObservations();
+        langfuse.endActiveGenerationSteps();
+        langfuse.endActiveTurnObservations();
+        langfuse.clearTraceState();
+        await Effect.runPromise(langfuse.shutdown);
+      }
     };
+    let disposal: Promise<void> | undefined;
+    return () => (disposal ??= dispose());
   },
 } satisfies Plugin.Plugin;
 

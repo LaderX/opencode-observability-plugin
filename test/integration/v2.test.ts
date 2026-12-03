@@ -511,7 +511,7 @@ test("restores durable parents for in-flight tools, later tools, and generation 
       `langfuse.observability/tracing/${PLUGIN_VERSION}/${sessionID}/generation/${messageID}`,
     )),
   ).toBe("string");
-  // Disposal cleared the shared client's parent maps, so restoration must use storage.
+  // The replacement has fresh parent maps, so restoration must use storage.
   const secondCleanup = await LangfusePlugin.setup(context);
   await toolHooks.run("execute.after", {
     ...call,
@@ -1412,6 +1412,7 @@ const runtime = vi.hoisted(() => ({
   clearSessionTraceState: vi.fn(),
   clearTraceState: vi.fn(),
   forceFlush: vi.fn(),
+  shutdown: vi.fn(),
 }));
 
 vi.mock("../../src/runtime.js", async (importOriginal) => {
@@ -1428,6 +1429,7 @@ vi.mock("../../src/runtime.js", async (importOriginal) => {
       return Effect.succeed({
         ...runtime,
         forceFlush: Effect.sync(runtime.forceFlush),
+        shutdown: Effect.sync(runtime.shutdown),
       });
     },
   };
@@ -1529,7 +1531,7 @@ describe("OpenCode 2 package entrypoint", () => {
     expect(runtime.traceGeneration).not.toHaveBeenCalled();
   });
 
-  test("keeps the shared runtime alive when an instance is disposed and re-created", async () => {
+  test("shuts down each runtime once when an instance is disposed and re-created", async () => {
     const registration = { dispose: vi.fn(() => Promise.resolve()) };
     const contextInput: unknown = {
       app: { version: "2.0.4" },
@@ -1554,11 +1556,12 @@ describe("OpenCode 2 package entrypoint", () => {
 
     const firstCleanup = await SourcePlugin.setup(context);
     await firstCleanup?.();
+    await firstCleanup?.();
     const secondCleanup = await SourcePlugin.setup(context);
     await secondCleanup?.();
 
     expect(runtime.createLangfuseRuntime).toHaveBeenCalledTimes(2);
-    expect(runtime.forceFlush).toHaveBeenCalledTimes(2);
+    expect(runtime.shutdown).toHaveBeenCalledTimes(2);
   });
 
   test("traces a complete session with prompt, text, reasoning, and tools", async () => {
