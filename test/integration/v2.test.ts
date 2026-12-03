@@ -2122,7 +2122,11 @@ test.each([
                 type: "session.step.failed" as const,
                 id: "terminal-step-failed",
                 created: Date.now(),
-                durable: { aggregateID: sessionID, seq: 5, version: 1 as const },
+                durable: {
+                  aggregateID: sessionID,
+                  seq: 5,
+                  version: 1 as const,
+                },
                 data: {
                   sessionID,
                   assistantMessageID,
@@ -2142,7 +2146,11 @@ test.each([
                 type: "session.execution.interrupted",
                 id: "terminal-execution-interrupted",
                 created: Date.now(),
-                durable: { aggregateID: sessionID, seq: 6, version: 1 as const },
+                durable: {
+                  aggregateID: sessionID,
+                  seq: 6,
+                  version: 1 as const,
+                },
                 data: { sessionID, reason: "user" },
               };
             } else {
@@ -2150,7 +2158,11 @@ test.each([
                 type: "session.step.ended",
                 id: "terminal-step-ended",
                 created: Date.now(),
-                durable: { aggregateID: sessionID, seq: 5, version: 1 as const },
+                durable: {
+                  aggregateID: sessionID,
+                  seq: 5,
+                  version: 1 as const,
+                },
                 data: {
                   sessionID,
                   assistantMessageID,
@@ -2163,7 +2175,11 @@ test.each([
                 type: "session.execution.succeeded",
                 id: "terminal-execution-ended",
                 created: Date.now(),
-                durable: { aggregateID: sessionID, seq: 6, version: 1 as const },
+                durable: {
+                  aggregateID: sessionID,
+                  seq: 6,
+                  version: 1 as const,
+                },
                 data: { sessionID },
               };
             }
@@ -2266,7 +2282,10 @@ test.each([
         expect(keys).not.toContain("langfuse.observation.usage_details");
       } else {
         expect(
-          getJsonAttribute(generations[0], "langfuse.observation.usage_details"),
+          getJsonAttribute(
+            generations[0],
+            "langfuse.observation.usage_details",
+          ),
         ).toEqual({
           input: 10,
           output: 5,

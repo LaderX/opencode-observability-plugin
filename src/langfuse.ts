@@ -1069,7 +1069,9 @@ export class LangfuseClient {
               cache_write: input.tokens.cache.write,
               total:
                 input.tokens.total ??
-                input.tokens.input + input.tokens.output + input.tokens.reasoning,
+                input.tokens.input +
+                  input.tokens.output +
+                  input.tokens.reasoning,
             }),
           }),
       ...(input.cost === undefined ? {} : getCostAttributes(input.cost)),
