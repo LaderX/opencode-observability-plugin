@@ -441,9 +441,14 @@ test.each([
   }
 });
 
-test.each([true, false])(
-  "isolates V2 generations on a shared event stream (event location: %s)",
-  async (includeLocation) => {
+test.each([
+  [true, false, false],
+  [false, false, false],
+  [true, true, false],
+  [false, true, true],
+])(
+  "isolates V2 generations on a shared event stream (event location: %s, shared directory: %s, no prompt: %s)",
+  async (includeLocation, sharedDirectory, withoutPrompt) => {
     const { spans, collectorErrors } = await createCollector();
     const tokens = {
       input: 10,
@@ -456,10 +461,12 @@ test.each([true, false])(
       id: Model.ID.make("test-model"),
       providerID: Provider.ID.make("test-provider"),
     };
-    const locations = [
-      { directory: "/test/shared-a" },
-      { directory: "/test/shared-b" },
-    ];
+    const locations = sharedDirectory
+      ? [
+          { directory: "/test/shared", workspaceID: "workspace-a" },
+          { directory: "/test/shared", workspaceID: "workspace-b" },
+        ]
+      : [{ directory: "/test/shared-a" }, { directory: "/test/shared-b" }];
     const sessions = ["shared-a", "shared-b"].map((id) =>
       Schema.decodeUnknownSync(SessionIDSchema)(id),
     );
@@ -471,7 +478,11 @@ test.each([true, false])(
       const sessionHooks = createHookRegistry<SessionHookInputs>();
       const toolHooks = createHookRegistry<ToolHookInputs>();
       const finished = Promise.withResolvers<undefined>();
-      const tag = index === 0 ? "project:a" : "project:b";
+      const tag = sharedDirectory
+        ? "project:shared"
+        : index === 0
+          ? "project:a"
+          : "project:b";
       const location = Schema.decodeUnknownSync(
         Schema.declare(
           (value): value is PluginContext["location"] =>
@@ -575,6 +586,9 @@ test.each([true, false])(
       }
       try {
         for (const [i, project] of [a, b].entries()) {
+          if (withoutPrompt && i === 1) {
+            continue;
+          }
           await project.sessionHooks.run("prompt", {
             sessionID: sessions[i],
             messageID: Schema.decodeUnknownSync(MessageIDSchema)(
@@ -599,6 +613,7 @@ test.each([true, false])(
       (span) => span.name === "opencode.generation",
     );
     expect(generations).toHaveLength(2);
+    const instanceIDs = new Set<string>();
     for (const [i, project] of [a, b].entries()) {
       const sessionSpans = spans.filter((span) =>
         span.attributes.some(
@@ -610,6 +625,23 @@ test.each([true, false])(
       expect(
         sessionSpans.filter((span) => span.name === "opencode.generation"),
       ).toHaveLength(1);
+      const markers = new Set(
+        sessionSpans.map(
+          (span) =>
+            span.attributes.find(
+              (attribute) =>
+                attribute.key ===
+                "langfuse.observation.metadata.pluginInstanceId",
+            )?.value.stringValue,
+        ),
+      );
+      expect(markers.size).toBe(1);
+      const marker = [...markers][0];
+      if (marker === undefined) {
+        throw new Error("Missing plugin instance identity");
+      }
+      expect(marker).toMatch(/^[0-9a-f-]{36}$/);
+      instanceIDs.add(marker);
       for (const span of sessionSpans) {
         expect(
           span.attributes
@@ -618,6 +650,7 @@ test.each([true, false])(
         ).toEqual([project.tag]);
       }
     }
+    expect(instanceIDs.size).toBe(2);
   },
 );
 
@@ -899,6 +932,15 @@ test("exports correctly across 50 V2 setup and disposal cycles", async () => {
   const turns = spans.filter((span) => span.name === "opencode.turn");
   expect(turns).toHaveLength(50);
   expect(new Set(turns.map((span) => span.traceId)).size).toBe(50);
+  const instanceIDs = turns.map(
+    (span) =>
+      span.attributes.find(
+        (attribute) =>
+          attribute.key === "langfuse.observation.metadata.pluginInstanceId",
+      )?.value.stringValue,
+  );
+  expect(instanceIDs).not.toContain(undefined);
+  expect(new Set(instanceIDs).size).toBe(50);
   expect(new Set(spans.map((span) => span.spanId)).size).toBe(spans.length);
 }, 15_000);
 

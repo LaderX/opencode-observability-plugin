@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { LangfuseSpanProcessor } from "@langfuse/otel";
 import type { Hooks } from "@opencode-ai/plugin";
 import { SpanStatusCode, trace } from "@opentelemetry/api";
@@ -2003,15 +2005,21 @@ const makeTagsSpanProcessor = (tags: string[]) =>
     forceFlush: () => Promise.resolve(),
   }) satisfies SpanProcessor;
 
-const makePluginVersionSpanProcessor = () =>
-  ({
+const makePluginIdentitySpanProcessor = () => {
+  const instanceID = randomUUID();
+  return {
     onStart: (span: Span) => {
       span.setAttribute("langfuse.plugin.version", PLUGIN_VERSION);
+      span.setAttribute(
+        "langfuse.observation.metadata.pluginInstanceId",
+        instanceID,
+      );
     },
     onEnd: () => undefined,
     shutdown: () => Promise.resolve(),
     forceFlush: () => Promise.resolve(),
-  }) satisfies SpanProcessor;
+  } satisfies SpanProcessor;
+};
 
 const makeOpencodeVersionSpanProcessor = (version: string) =>
   ({
@@ -2074,7 +2082,7 @@ export const createLangfuseClient = (input: {
             : null,
         ),
       spanProcessors: [
-        makePluginVersionSpanProcessor(),
+        makePluginIdentitySpanProcessor(),
         ...(input.opencodeVersion != null
           ? [makeOpencodeVersionSpanProcessor(input.opencodeVersion)]
           : []),
