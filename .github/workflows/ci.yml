@@ -28,6 +28,10 @@ jobs:
           cache: pnpm
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      - name: Show exact formatting diff
+        run: |
+          pnpm exec prettier --write test/integration/v2.test.ts
+          git diff -- test/integration/v2.test.ts
       - name: Check formatting
         run: pnpm run format:check
       - name: Build
