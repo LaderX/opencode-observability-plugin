@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { LangfuseSpanProcessor } from "@langfuse/otel";
 import type { Hooks } from "@opencode-ai/plugin";
-import { SpanStatusCode, trace } from "@opentelemetry/api";
+import { ROOT_CONTEXT, SpanStatusCode, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import type { Span as ApiSpan, Tracer } from "@opentelemetry/api";
 import type { Span, SpanProcessor } from "@opentelemetry/sdk-trace-base";
@@ -83,7 +83,10 @@ export class LangfuseClient {
     const generation =
       (messageID != null
         ? this.traceState.generationSpansByMessageId.get(messageID)
-        : undefined) ?? this.traceState.generationParentSpans.get(sessionID);
+        : undefined) ??
+      (turn?.partial === true && messageID != null
+        ? undefined
+        : this.traceState.generationParentSpans.get(sessionID));
     const turnContext = turn?.span.spanContext();
     const generationContext = generation?.spanContext();
     return {
@@ -151,19 +154,23 @@ export class LangfuseClient {
     this.traceState.abortedSessions.delete(input.sessionID);
     this.traceState.generationParentSpans.delete(input.sessionID);
     this.traceState.pendingUserMessageIdsBySession.delete(input.sessionID);
-    const span = this.traceState.tracer.startSpan("opencode.turn", {
-      attributes: {
-        "langfuse.observation.type": "agent",
-        "langfuse.internal.is_app_root": true,
-        "session.id": input.sessionID,
-        "langfuse.observation.metadata": JSON.stringify({
-          partialTrace: true,
-          recoveryReason: "missing_parent_context",
-          recoveryTrigger: input.trigger,
-        }),
+    const span = this.traceState.tracer.startSpan(
+      "opencode.turn",
+      {
+        attributes: {
+          "langfuse.observation.type": "agent",
+          "langfuse.internal.is_app_root": true,
+          "session.id": input.sessionID,
+          "langfuse.observation.metadata": JSON.stringify({
+            partialTrace: true,
+            recoveryReason: "missing_parent_context",
+            recoveryTrigger: input.trigger,
+          }),
+        },
+        startTime: new Date(input.startedAt),
       },
-      startTime: new Date(input.startedAt),
-    });
+      ROOT_CONTEXT,
+    );
     this.traceState.latestTurnObservationsBySession.set(input.sessionID, {
       span,
       sessionID: input.sessionID,
