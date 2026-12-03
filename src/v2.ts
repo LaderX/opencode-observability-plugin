@@ -136,7 +136,7 @@ const LangfusePlugin = {
       sessionOwnership.set(sessionID, owned);
       if (sessionOwnership.size > 1024) {
         const oldest = sessionOwnership.keys().next();
-        if (!oldest.done) {
+        if (oldest.done !== true) {
           sessionOwnership.delete(oldest.value);
         }
       }
@@ -395,32 +395,31 @@ const LangfusePlugin = {
           // Deletion is global: the session no longer has a lookupable location.
           // Its plugin storage is shared across locations, and removal is idempotent.
           if (event.type !== "session.deleted") {
-            switch (event.type) {
-              case "session.created":
-              case "session.step.started":
-              case "session.text.ended":
-              case "session.reasoning.ended":
-              case "session.tool.input.started":
-              case "session.tool.called":
-              case "session.step.ended":
-              case "session.step.failed":
-              case "session.retry.scheduled":
-              case "session.execution.failed":
-              case "session.execution.succeeded":
-              case "session.execution.interrupted":
-                if (
-                  !(await ownsEvent(
-                    event.data.sessionID,
-                    event.type === "session.created"
-                      ? event.data.location
-                      : event.location,
-                  ))
-                ) {
-                  continue;
-                }
-                break;
-              default:
-                continue;
+            if (
+              event.type !== "session.created" &&
+              event.type !== "session.step.started" &&
+              event.type !== "session.text.ended" &&
+              event.type !== "session.reasoning.ended" &&
+              event.type !== "session.tool.input.started" &&
+              event.type !== "session.tool.called" &&
+              event.type !== "session.step.ended" &&
+              event.type !== "session.step.failed" &&
+              event.type !== "session.retry.scheduled" &&
+              event.type !== "session.execution.failed" &&
+              event.type !== "session.execution.succeeded" &&
+              event.type !== "session.execution.interrupted"
+            ) {
+              continue;
+            }
+            if (
+              !(await ownsEvent(
+                event.data.sessionID,
+                event.type === "session.created"
+                  ? event.data.location
+                  : event.location,
+              ))
+            ) {
+              continue;
             }
           }
           if (event.type === "session.created") {
