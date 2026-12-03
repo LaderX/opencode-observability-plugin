@@ -544,17 +544,17 @@ test("keeps a second V2 generation alive across disposal and tag reload", async 
     try {
       await Promise.all([a.start(), b.start()]);
       await aCleanup();
-      expect(
-        spans.filter((span) =>
-          span.attributes.some(
-            (attribute) =>
-              attribute.key === "session.id" &&
-              attribute.value.stringValue === b.sessionID,
-          ) &&
-          (span.name === "opencode.turn" ||
-            span.name === "opencode.generation"),
+      const bSpans = spans.filter((span) =>
+        span.attributes.some(
+          (attribute) =>
+            attribute.key === "session.id" &&
+            attribute.value.stringValue === b.sessionID,
         ),
-      ).toEqual([]);
+      );
+      const bOperations = bSpans.filter((span) =>
+        ["opencode.turn", "opencode.generation"].includes(span.name),
+      );
+      expect(bOperations).toEqual([]);
 
       const replacementCleanup = await LangfusePlugin.setup(
         replacement.context,
