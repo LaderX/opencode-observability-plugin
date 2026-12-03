@@ -298,6 +298,7 @@ const createHookRegistry = <Inputs extends object>() => {
 
 test.each([
   ["project:a", "project:b"],
+  ["project:b", "project:a"],
   ["project:a", "project:a"],
 ])("isolates active V2 instances with tags %s and %s", async (tagA, tagB) => {
   const { spans, collectorErrors } = await createCollector();
