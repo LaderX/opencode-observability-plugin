@@ -45,3 +45,11 @@
 - User reports local Windows run on d0075f4: 76/76 tests, 3/3 files, 15.68s. Both former runtime failures resolved.
 - [CI #10](https://github.com/LaderX/opencode-observability-plugin/actions/runs/47095075324) on d0075f4: all checks passed on Linux. Use d0075f4 as the pinned local E2E candidate (production code unchanged from ebfa025).
 - Next: real OpenCode host smoke test with two distinct tags, then concurrent operations and replacement. No upstream submission yet.
+
+## 2026-12-03 — real-host smoke test: partial pass, new blocker
+
+- Windows / OpenCode 2.4.3: A → B → A produced three completed root traces with the correct project tags. In the supplied exports, roots and tool observations have the owning project's tags.
+- DEF-03: Every observed generation has a second observation in the same trace with another project's tags, identical message ID, timestamps, output and usage, and null input. This duplicates reported usage and cost. Acceptance fails despite the green synthetic CI.
+- Likely mechanism: V2 subscribes to a server-wide event stream in each instance but does not check session ownership before processing events. Location hooks and event subscriptions have different scopes. Storage restoration may explain shared trace parents; verify scope and ownership semantics before fixing.
+- Next: reproduce with a shared event broadcaster feeding two test contexts (scoped hooks), then filter session events using authoritative session location/ownership, including reload, child sessions, deletion and move handling. Do not rely solely on having observed a prompt. Recheck real-host exports.
+- No private exports, prompts, tool payloads, project names, local paths or identifiers included. No production code change or upstream submission in this step.
