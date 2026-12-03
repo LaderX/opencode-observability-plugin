@@ -39,3 +39,9 @@
 - User ran the ebfa025 build locally on Windows: 74/76 tests passed; both failures were in runtime configuration tests. All V1/V2 integration cases passed.
 - Root-cause hypothesis: the inherited tests set only HOME, whereas Node os.homedir() uses USERPROFILE on Windows. The real user config can therefore be read instead of the temporary fixture. The second failure's full stack was not provided.
 - [d0075f4](https://github.com/LaderX/opencode-observability-plugin/commit/d0075f4ef588a8b90f7fbdf6e23c45a6f7fa5acd): mock only homedir() in the two fixture tests, retain real filesystem IO, unmock after each test, and assert that empty credentials never create a telemetry client. No production code change. Linux CI and Windows rerun pending.
+
+## 2026-12-03 — Windows fixture fix verified
+
+- User reports local Windows run on d0075f4: 76/76 tests, 3/3 files, 15.68s. Both former runtime failures resolved.
+- [CI #10](https://github.com/LaderX/opencode-observability-plugin/actions/runs/47095075324) on d0075f4: all checks passed on Linux. Use d0075f4 as the pinned local E2E candidate (production code unchanged from ebfa025).
+- Next: real OpenCode host smoke test with two distinct tags, then concurrent operations and replacement. No upstream submission yet.
