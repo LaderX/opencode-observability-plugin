@@ -1921,6 +1921,9 @@ test.each([
   "failed-step-usage",
   "failed-step-no-usage",
   "failed-step-zero-cost",
+  "interrupted-hook-metadata",
+  "interrupted-event-metadata",
+  "interrupted-metadata-false",
 ])(
   "finalizes an observed V2 tool from hooks or terminal events (%s)",
   async (scenario) => {
@@ -1949,6 +1952,9 @@ test.each([
     const success = scenario === "success-only" || scenario === "provider-only";
     const missingTerminal = scenario === "missing-terminal";
     const failedStep = scenario.startsWith("failed-step-");
+    const hookInterrupted = scenario === "interrupted-hook-metadata";
+    const eventInterrupted = scenario === "interrupted-event-metadata";
+    const notInterrupted = scenario === "interrupted-metadata-false";
     const stepError = { type: "aborted", message: "Step interrupted" };
     const tool = success ? "read" : "missing-tool";
     const output =
@@ -1968,9 +1974,15 @@ test.each([
     const after = {
       ...call,
       status: "error" as const,
-      error: new ToolError({ message: output }),
+      error: new ToolError({
+        message: output,
+        ...(hookInterrupted || notInterrupted
+          ? { metadata: { interrupted: hookInterrupted } }
+          : {}),
+      }),
     };
     let completed = 0;
+    let turnCompleted = 0;
     const context = createPluginContext({
       sessionHook: sessionHooks.register,
       toolHook: toolHooks.register,
@@ -2037,7 +2049,7 @@ test.each([
             if (scenario !== "provider-only") {
               await toolHooks.run("execute.before", call);
             }
-            if (scenario === "hook-first") {
+            if (scenario === "hook-first" || hookInterrupted || notInterrupted) {
               await toolHooks.run("execute.after", after);
             }
             const pendingAfter =
@@ -2112,9 +2124,15 @@ test.each([
                           : "tool.execution",
                       message: output,
                     },
+                    ...(eventInterrupted || hookInterrupted || notInterrupted
+                      ? { metadata: { interrupted: !notInterrupted } }
+                      : {}),
                   },
                 };
               }
+            }
+            if (eventInterrupted) {
+              await toolHooks.run("execute.after", after);
             }
             await pendingAfter;
             if (failedStep) {
@@ -2142,10 +2160,11 @@ test.each([
               };
               yield event;
               yield event;
+              turnCompleted = Date.now();
               yield {
                 type: "session.execution.interrupted",
                 id: "terminal-execution-interrupted",
-                created: Date.now(),
+                created: turnCompleted,
                 durable: {
                   aggregateID: sessionID,
                   seq: 6,
@@ -2227,15 +2246,25 @@ test.each([
       if (!success) {
         expect(tools[0].status).toEqual({ code: 2, message: output });
       }
-      if (scenario !== "hook-first" && scenario !== "concurrent-after") {
+      if (
+        scenario !== "hook-first" &&
+        scenario !== "concurrent-after" &&
+        !hookInterrupted &&
+        !notInterrupted
+      ) {
         const expectedEnd = String(BigInt(completed) * 1000000n);
         expect(tools[0].endTimeUnixNano).toBe(expectedEnd);
       }
     }
-    if (scenario === "interrupted") {
+    if (scenario === "interrupted" || hookInterrupted || eventInterrupted) {
       expect(
         getJsonAttribute(tools[0], "langfuse.observation.metadata"),
       ).toMatchObject({ completionStatus: "interrupted" });
+    }
+    if (notInterrupted) {
+      expect(
+        getJsonAttribute(tools[0], "langfuse.observation.metadata"),
+      ).not.toHaveProperty("completionStatus");
     }
     const turns = spans.filter((span) => span.name === "opencode.turn");
     expect(turns).toHaveLength(1);
@@ -2246,6 +2275,22 @@ test.each([
     expect(tools[0].parentSpanId).toBe(generations[0].spanId);
     expect(tools[0].traceId).toBe(turns[0].traceId);
     if (failedStep) {
+      expect(turns[0].attributes).toEqual(
+        expect.arrayContaining([
+          {
+            key: "langfuse.observation.metadata.completionStatus",
+            value: { stringValue: "interrupted" },
+          },
+          {
+            key: "langfuse.observation.metadata.completionReason",
+            value: { stringValue: "user" },
+          },
+        ]),
+      );
+      expect(turns[0].status?.code).not.toBe(2);
+      expect(turns[0].endTimeUnixNano).toBe(
+        String(BigInt(turnCompleted) * 1000000n),
+      );
       expect(generations[0].status).toEqual({
         code: 2,
         message: stepError.message,
