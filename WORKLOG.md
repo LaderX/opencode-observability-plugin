@@ -26,3 +26,10 @@
 - Production change: per-instance V2 setup now cleans up previously registered hooks and shuts down its provider if a later hook registration fails. Cleanup uses allSettled to wait for every registration, then awaits the event task before finalizing spans and shutting down. Original registration error is preserved; cleanup errors are logged.
 - Expected count: 76 tests (48 V1, 23 V2, 5 runtime). New CI result not yet verified.
 - This is a functional lifecycle stress test, not a quantitative heap or socket leak measurement. Real host routing and storage scope remain unverified.
+
+## 2026-12-03 — expanded CI green
+
+- CI #5 stopped at formatting; CI #7 passed formatting/build but stopped at six strict ESLint findings. No integration test execution in either run.
+- 19b3e62 simplified the span assertion; ebfa025 fixed the remaining lint findings without disabling rules or weakening test assertions.
+- [CI #8](https://github.com/LaderX/opencode-observability-plugin/actions/runs/47092572425), commit ebfa025824ab85e64673ed29e21acd0f25ff07bd: all checks passed, 76/76 tests (48 V1, 23 V2, 5 runtime), Vitest duration 11.80s. The overlapping generation/reload, V1 isolation, partial setup and disposal failure, and 50-cycle OTLP scenarios passed. Mock host capability warnings remain in the log.
+- Decision: move to real OpenCode host validation before expanding synthetic coverage further. This is a candidate for local testing, not yet a release candidate. Heap/socket leak measurement and actual host event routing remain unverified.
