@@ -6,24 +6,30 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 const originalEnvironment = {
-  home: process.env.HOME,
   publicKey: process.env.LANGFUSE_PUBLIC_KEY,
   secretKey: process.env.LANGFUSE_SECRET_KEY,
 };
 
 let temporaryHome: string | undefined;
 
+const createTemporaryHome = async () => {
+  const home = await mkdtemp(join(process.cwd(), ".test-runtime-"));
+  temporaryHome = home;
+  // Isolate the fixture from the real user profile on every platform.
+  vi.doMock("node:os", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("node:os")>()),
+    homedir: () => home,
+  }));
+  return home;
+};
+
 afterEach(async () => {
   vi.doUnmock("@opentelemetry/api");
+  vi.doUnmock("node:os");
   vi.doUnmock("../../src/langfuse.js");
   vi.resetModules();
   vi.unstubAllGlobals();
   globalThis.langfuseOpencodeRuntimeState = undefined;
-  if (originalEnvironment.home === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = originalEnvironment.home;
-  }
   if (originalEnvironment.publicKey === undefined) {
     delete process.env.LANGFUSE_PUBLIC_KEY;
   } else {
@@ -117,11 +123,10 @@ describe("Langfuse runtime", () => {
       },
     }));
 
-    temporaryHome = await mkdtemp(join(process.cwd(), ".test-runtime-"));
-    process.env.HOME = temporaryHome;
+    const home = await createTemporaryHome();
     delete process.env.LANGFUSE_PUBLIC_KEY;
     delete process.env.LANGFUSE_SECRET_KEY;
-    const configDirectory = join(temporaryHome, ".config", "opencode");
+    const configDirectory = join(home, ".config", "opencode");
     await mkdir(configDirectory, { recursive: true });
     await writeFile(
       join(configDirectory, "opencode-langfuse.json"),
@@ -156,12 +161,14 @@ describe("Langfuse runtime", () => {
   });
 
   test("does not accept empty environment credentials", async () => {
-    vi.stubGlobal("__PLUGIN_VERSION__", "test");
-    const { createLangfuseRuntime } = await import("../../src/runtime.js");
-    temporaryHome = await mkdtemp(join(process.cwd(), ".test-runtime-"));
-    process.env.HOME = temporaryHome;
+    await createTemporaryHome();
+    const createLangfuseClient = vi.fn(() => {
+      throw new Error("Client must not be created without credentials");
+    });
+    vi.doMock("../../src/langfuse.js", () => ({ createLangfuseClient }));
     process.env.LANGFUSE_PUBLIC_KEY = "";
     process.env.LANGFUSE_SECRET_KEY = "";
+    const { createLangfuseRuntime } = await import("../../src/runtime.js");
 
     const error = await Effect.runPromise(
       Effect.flip(createLangfuseRuntime({})),
@@ -171,5 +178,6 @@ describe("Langfuse runtime", () => {
       _tag: "MissingLangfuseCredentials",
       message: "Missing Langfuse credentials",
     });
+    expect(createLangfuseClient).not.toHaveBeenCalled();
   });
 });
