@@ -296,6 +296,124 @@ const createHookRegistry = <Inputs extends object>() => {
   };
 };
 
+test.each([
+  ["project:a", "project:b"],
+  ["project:a", "project:a"],
+])("isolates active V2 instances with tags %s and %s", async (tagA, tagB) => {
+  const { spans, collectorErrors } = await createCollector();
+  const hooksA = createHookRegistry<SessionHookInputs>();
+  const hooksB = createHookRegistry<SessionHookInputs>();
+  const toolHooksA = createHookRegistry<ToolHookInputs>();
+  const toolHooksB = createHookRegistry<ToolHookInputs>();
+  const sessionA = Schema.decodeUnknownSync(SessionIDSchema)("multi-project-a");
+  const sessionB = Schema.decodeUnknownSync(SessionIDSchema)("multi-project-b");
+
+  const cleanupA = await LangfusePlugin.setup(
+    createPluginContext({
+      options: { tags: [tagA] },
+      sessionHook: hooksA.register,
+      toolHook: toolHooksA.register,
+      subscribe: () => ({
+        async *[Symbol.asyncIterator]() {
+          await Promise.resolve();
+          yield* [];
+        },
+      }),
+    }),
+  );
+  if (!cleanupA) {
+    throw new Error("Expected first plugin cleanup");
+  }
+
+  let disposedA = false;
+  const turns = (sessionID: typeof sessionA) =>
+    spans.filter(
+      (span) =>
+        span.name === "opencode.turn" &&
+        span.attributes.some(
+          (attribute) =>
+            attribute.key === "session.id" &&
+            attribute.value.stringValue === sessionID,
+        ),
+    );
+
+  try {
+    // Deliberately keep both plugin instances alive in the same process.
+    // Resetting the shared runtime or global tracer would hide the regression.
+    const cleanupB = await LangfusePlugin.setup(
+      createPluginContext({
+        options: { tags: [tagB] },
+        sessionHook: hooksB.register,
+        toolHook: toolHooksB.register,
+        subscribe: () => ({
+          async *[Symbol.asyncIterator]() {
+            await Promise.resolve();
+            yield* [];
+          },
+        }),
+      }),
+    );
+    if (!cleanupB) {
+      throw new Error("Expected second plugin cleanup");
+    }
+
+    try {
+      await hooksA.run("prompt", {
+        sessionID: sessionA,
+        messageID: Schema.decodeUnknownSync(MessageIDSchema)(
+          "multi-project-user-a",
+        ),
+        prompt: { text: "Synthetic project A" },
+        delivery: "steer",
+      });
+      await hooksB.run("prompt", {
+        sessionID: sessionB,
+        messageID: Schema.decodeUnknownSync(MessageIDSchema)(
+          "multi-project-user-b",
+        ),
+        prompt: { text: "Synthetic project B" },
+        delivery: "steer",
+      });
+
+      await cleanupA();
+      disposedA = true;
+      expect(turns(sessionA)).toHaveLength(1);
+      expect(turns(sessionB)).toHaveLength(0);
+    } finally {
+      await cleanupB();
+    }
+
+    expect(collectorErrors).toEqual([]);
+    expect(turns(sessionA)).toHaveLength(1);
+    expect(turns(sessionB)).toHaveLength(1);
+    expect(turns(sessionA)[0].traceId).not.toBe(turns(sessionB)[0].traceId);
+    for (const [sessionID, tag] of [
+      [sessionA, tagA],
+      [sessionB, tagB],
+    ] as const) {
+      const sessionSpans = spans.filter((span) =>
+        span.attributes.some(
+          (attribute) =>
+            attribute.key === "session.id" &&
+            attribute.value.stringValue === sessionID,
+        ),
+      );
+      expect(sessionSpans.length).toBeGreaterThan(0);
+      for (const span of sessionSpans) {
+        expect(
+          span.attributes
+            .find((attribute) => attribute.key === "langfuse.trace.tags")
+            ?.value.arrayValue?.values.map((value) => value.stringValue),
+        ).toEqual([tag]);
+      }
+    }
+  } finally {
+    if (!disposedA) {
+      await cleanupA();
+    }
+  }
+});
+
 test("restores durable parents for in-flight tools, later tools, and generation continuations after replacement", async () => {
   const { spans, collectorErrors } = await createCollector();
   const sessionHooks = createHookRegistry<SessionHookInputs>();
