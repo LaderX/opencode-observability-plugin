@@ -67,3 +67,10 @@
 - [fa20711](https://github.com/LaderX/opencode-observability-plugin/commit/fa20711f170618c320852f7956cc235304cd454e): generate one UUID per private tracer provider; attach it to observations through langfuse.observation.metadata.pluginInstanceId, not tags. The marker is diagnostic only and never participates in routing. No directory paths, credentials or new options are exported by this change. Coverage adds two shared-directory/different-workspace cases with identical tags, including missing prompt and missing event location, and checks distinct instance IDs across 50 reloads.
 - [CI #19](https://github.com/LaderX/opencode-observability-plugin/actions/runs/47102852863) pending at writing; expected 80 tests. 877610c remains the last confirmed green revision until the new run completes.
 - Remaining: real-host E2E and targeted movement/lookup failure/scale checks. No change to main or upstream.
+
+## 2026-12-03 — workspace continuation fixture
+
+- CI #19 on fa20711 passed all static checks but failed 1/80 tests: the no-prompt workspace case expected two generations, got one. The existing LangfuseClient requires an active or restored turn to create a generation. The fixture omitted both a prompt and a durable turn.
+- 780f47f models a restored session without a new prompt, seeds a valid durable turn context and asserts exact trace/parent span IDs, absence of an additional turn, and per-instance identity. Adds missing storage.get/session.get mocks to existing source-level cases. Production code unchanged.
+- This deliberately preserves upstream behavior for a completely new unprompted synthetic session with no parent context. Standalone synthetic tracing remains a separate potential feature; it is not claimed to be supported by this PR.
+- CI #21 (47108030873) pending at writing; expected 80 tests. E2E and movement/lookup failure cases remain outstanding.
