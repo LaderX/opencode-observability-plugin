@@ -1943,8 +1943,7 @@ test.each([
       reasoning: 0,
       cache: { read: 0, write: 0 },
     };
-    const success =
-      scenario === "success-only" || scenario === "provider-only";
+    const success = scenario === "success-only" || scenario === "provider-only";
     const missingTerminal = scenario === "missing-terminal";
     const tool = success ? "read" : "missing-tool";
     const output =
@@ -2045,9 +2044,10 @@ test.each([
                   type: "session.tool.failed",
                   data: {
                     ...data,
-                    assistantMessageID: Schema.decodeUnknownSync(
-                      MessageIDSchema,
-                    )("foreign-generation"),
+                    assistantMessageID:
+                      Schema.decodeUnknownSync(MessageIDSchema)(
+                        "foreign-generation",
+                      ),
                     error: {
                       type: "tool.execution",
                       message: "Wrong message",
@@ -2060,7 +2060,9 @@ test.each([
                   data: {
                     ...data,
                     sessionID:
-                      Schema.decodeUnknownSync(SessionIDSchema)("foreign-session"),
+                      Schema.decodeUnknownSync(SessionIDSchema)(
+                        "foreign-session",
+                      ),
                     error: {
                       type: "tool.execution",
                       message: "Wrong session",
@@ -2145,12 +2147,14 @@ test.each([
         durationIncomplete: true,
       });
     } else {
-      expect(getJsonAttribute(tools[0], "langfuse.observation.output")).toEqual({
-        role: "tool",
-        name: tool,
-        tool_call_id: callID,
-        content: output,
-      });
+      expect(getJsonAttribute(tools[0], "langfuse.observation.output")).toEqual(
+        {
+          role: "tool",
+          name: tool,
+          tool_call_id: callID,
+          content: output,
+        },
+      );
       if (!success) {
         expect(tools[0].status).toEqual({ code: 2, message: output });
       }
