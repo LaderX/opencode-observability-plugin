@@ -35,6 +35,7 @@ const SpanSchema = Schema.Struct({
   traceId: Schema.String,
   spanId: Schema.String,
   parentSpanId: Schema.optional(Schema.String),
+  endTimeUnixNano: Schema.optional(Schema.String),
   attributes: Schema.Array(
     Schema.Struct({
       key: Schema.String,
@@ -1867,6 +1868,195 @@ test("keeps V2 tool calls and observations with their calling generations despit
     tools: [],
   });
 });
+
+test.each(["missing-after", "hook-first", "event-first", "success-only"])(
+  "finalizes an observed V2 tool from hooks or terminal events (%s)",
+  async (scenario) => {
+    const { spans, collectorErrors } = await createCollector();
+    const sessionHooks = createHookRegistry<SessionHookInputs>();
+    const toolHooks = createHookRegistry<ToolHookInputs>();
+    const finished = Promise.withResolvers<undefined>();
+    const sessionID =
+      Schema.decodeUnknownSync(SessionIDSchema)("terminal-tool-session");
+    const assistantMessageID = Schema.decodeUnknownSync(MessageIDSchema)(
+      "terminal-tool-generation",
+    );
+    const callID = CallID.make("terminal-tool-call");
+    const agent = Agent.ID.make("build");
+    const model = {
+      id: Model.ID.make("test-model"),
+      providerID: Provider.ID.make("test-provider"),
+    };
+    const tokens = {
+      input: 10,
+      output: 5,
+      reasoning: 0,
+      cache: { read: 0, write: 0 },
+    };
+    const success = scenario === "success-only";
+    const tool = success ? "read" : "missing-tool";
+    const output = success ? "Observed result" : "No tool named missing-tool";
+    const call = {
+      sessionID,
+      messageID: assistantMessageID,
+      agent,
+      tool,
+      id: callID,
+      input: { path: "example.txt" },
+    };
+    const after = {
+      ...call,
+      status: "error" as const,
+      error: new ToolError({ message: output }),
+    };
+    let completed = 0;
+    const context = createPluginContext({
+      sessionHook: sessionHooks.register,
+      toolHook: toolHooks.register,
+      subscribe: () => ({
+        async *[Symbol.asyncIterator]() {
+          try {
+            await sessionHooks.run("prompt", {
+              sessionID,
+              messageID: Schema.decodeUnknownSync(MessageIDSchema)(
+                "terminal-tool-user",
+              ),
+              prompt: { text: "Synthetic tool request" },
+              delivery: "steer",
+            });
+            yield {
+              type: "session.step.started",
+              id: "terminal-step-started",
+              created: Date.now(),
+              durable: { aggregateID: sessionID, seq: 1, version: 1 as const },
+              data: { sessionID, assistantMessageID, agent, model },
+            };
+            yield {
+              type: "session.tool.input.started",
+              id: "terminal-input-started",
+              created: Date.now(),
+              durable: { aggregateID: sessionID, seq: 2, version: 1 as const },
+              data: {
+                sessionID,
+                assistantMessageID,
+                id: callID,
+                name: tool,
+              },
+            };
+            yield {
+              type: "session.tool.called",
+              id: "terminal-called",
+              created: Date.now(),
+              durable: { aggregateID: sessionID, seq: 3, version: 1 as const },
+              data: {
+                sessionID,
+                assistantMessageID,
+                id: callID,
+                input: call.input,
+                executed: false,
+              },
+            };
+            await toolHooks.run("execute.before", call);
+            if (scenario === "hook-first") {
+              await toolHooks.run("execute.after", after);
+            }
+            completed = Date.now();
+            for (let repeat = 0; repeat < 2; repeat++) {
+              const envelope = {
+                id: "terminal-result",
+                created: completed,
+                durable: {
+                  aggregateID: sessionID,
+                  seq: 4,
+                  version: 2 as const,
+                },
+              };
+              const data = {
+                sessionID,
+                assistantMessageID,
+                id: callID,
+                executed: false,
+              };
+              if (success) {
+                yield {
+                  ...envelope,
+                  type: "session.tool.success",
+                  data: { ...data, content: [{ type: "text", text: output }] },
+                };
+              } else {
+                yield {
+                  ...envelope,
+                  type: "session.tool.failed",
+                  data: {
+                    ...data,
+                    error: { type: "tool.execution", message: output },
+                  },
+                };
+              }
+            }
+            yield {
+              type: "session.step.ended",
+              id: "terminal-step-ended",
+              created: Date.now(),
+              durable: { aggregateID: sessionID, seq: 5, version: 1 as const },
+              data: {
+                sessionID,
+                assistantMessageID,
+                finish: "tool-calls",
+                cost: 0,
+                tokens,
+              },
+            };
+            yield {
+              type: "session.execution.succeeded",
+              id: "terminal-execution-ended",
+              created: Date.now(),
+              durable: { aggregateID: sessionID, seq: 6, version: 1 as const },
+              data: { sessionID },
+            };
+            if (scenario === "event-first") {
+              await toolHooks.run("execute.before", call);
+              await toolHooks.run("execute.after", after);
+            }
+          } finally {
+            finished.resolve(undefined);
+          }
+        },
+      }),
+    });
+    const cleanup = await LangfusePlugin.setup(context);
+    try {
+      await finished.promise;
+    } finally {
+      await cleanup?.();
+    }
+    expect(collectorErrors).toEqual([]);
+    const tools = spans.filter((span) => span.name === tool);
+    expect(tools).toHaveLength(1);
+    expect(getJsonAttribute(tools[0], "langfuse.observation.output")).toEqual({
+      role: "tool",
+      name: tool,
+      tool_call_id: callID,
+      content: output,
+    });
+    if (!success) {
+      expect(tools[0].status).toEqual({ code: 2, message: output });
+    }
+    if (scenario !== "hook-first") {
+      expect(tools[0].endTimeUnixNano).toBe(
+        String(BigInt(completed) * 1000000n),
+      );
+    }
+    const turns = spans.filter((span) => span.name === "opencode.turn");
+    expect(turns).toHaveLength(1);
+    const generations = spans.filter(
+      (span) => span.name === "opencode.generation",
+    );
+    expect(generations).toHaveLength(1);
+    expect(tools[0].parentSpanId).toBe(generations[0].spanId);
+    expect(tools[0].traceId).toBe(turns[0].traceId);
+  },
+);
 
 test("omits V2 cost_details when OpenCode reports zero cost", async () => {
   const { spans, collectorErrors } = await createCollector();
