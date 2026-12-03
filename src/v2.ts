@@ -448,6 +448,10 @@ const LangfusePlugin = {
             args: input.input,
             error: input.error.message,
             completed: Date.now(),
+            completionStatus:
+              input.error.metadata?.interrupted === true
+                ? "interrupted"
+                : undefined,
           });
           return;
         }
@@ -630,7 +634,8 @@ const LangfusePlugin = {
                 event.type === "session.tool.failed"
                   ? {
                       status:
-                        event.data.error.type === "aborted"
+                        event.data.error.type === "aborted" ||
+                        event.data.metadata?.interrupted === true
                           ? "interrupted"
                           : "error",
                       error: event.data.error.message,
@@ -746,7 +751,12 @@ const LangfusePlugin = {
               "missing_terminal_event",
             );
             langfuse.endActiveGenerationSteps(event.data.sessionID);
-            langfuse.endActiveTurnObservations(event.data.sessionID);
+            langfuse.endActiveTurnObservations(
+              event.data.sessionID,
+              event.type === "session.execution.interrupted"
+                ? { reason: event.data.reason, completed: event.created }
+                : undefined,
+            );
             for (const [messageID, details] of generationDetails) {
               if (details.sessionID === event.data.sessionID) {
                 generationDetails.delete(messageID);

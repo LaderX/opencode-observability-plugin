@@ -325,7 +325,10 @@ export class LangfuseClient {
     }
   }
 
-  endActiveTurnObservations(sessionID?: string) {
+  endActiveTurnObservations(
+    sessionID?: string,
+    interruption?: { reason: string; completed: number },
+  ) {
     const observations = new Set([
       ...this.traceState.latestTurnObservationsBySession.values(),
       ...this.traceState.turnObservationsByMessageId.values(),
@@ -336,7 +339,15 @@ export class LangfuseClient {
         continue;
       }
 
-      observation.span.end();
+      if (interruption !== undefined) {
+        observation.span.setAttributes({
+          "langfuse.observation.metadata.completionStatus": "interrupted",
+          "langfuse.observation.metadata.completionReason": interruption.reason,
+        });
+      }
+      observation.span.end(
+        interruption === undefined ? undefined : new Date(interruption.completed),
+      );
     }
 
     for (const [messageID, observation] of this.traceState
