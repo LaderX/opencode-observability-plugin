@@ -1138,7 +1138,7 @@ export class LangfuseClient {
     const observation = this.traceState.activeToolObservations.get(
       input.callID,
     );
-    if (!observation || observation.sessionID !== input.sessionID) {
+    if (observation?.sessionID !== input.sessionID) {
       return;
     }
     const messageID = this.traceState.toolMessageIdsByCallId.get(input.callID);
