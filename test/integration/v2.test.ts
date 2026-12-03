@@ -685,9 +685,8 @@ test.each(["missing", "stale", "legacy"])(
   "captures a partial V2 turn without a trustworthy parent (%s)",
   async (storedParent) => {
     const { spans, collectorErrors } = await createCollector();
-    const warning = vi
-      .spyOn(console, "warn")
-      .mockImplementation(() => undefined);
+    const warning = vi.spyOn(console, "warn");
+    warning.mockImplementation(() => undefined);
     onTestFinished(() => {
       warning.mockRestore();
     });
@@ -818,18 +817,16 @@ test.each(["missing", "stale", "legacy"])(
     expect(collectorErrors).toEqual([]);
     const turns = spans.filter((span) => span.name === "opencode.turn");
     expect(turns).toHaveLength(2);
-    const partial = turns.find((span) =>
-      JSON.stringify(
-        getJsonAttribute(span, "langfuse.observation.metadata"),
-      ).includes('"partialTrace":true'),
-    );
+    const partial = turns.find((span) => {
+      const metadata = getJsonAttribute(span, "langfuse.observation.metadata");
+      return JSON.stringify(metadata).includes('"partialTrace":true');
+    });
     if (!partial) {
       throw new Error("Expected a partial turn");
     }
     expect(partial.traceId).not.toBe(oldTraceId);
-    expect(
-      getJsonAttribute(partial, "langfuse.observation.metadata"),
-    ).toMatchObject({
+    const metadata = getJsonAttribute(partial, "langfuse.observation.metadata");
+    expect(metadata).toMatchObject({
       partialTrace: true,
       recoveryReason: "missing_parent_context",
       recoveryTrigger: "session.step.started",
@@ -863,11 +860,11 @@ test.each(["missing", "stale", "legacy"])(
     );
     expect(userEvents).toHaveLength(1);
     expect(userEvents[0].traceId).not.toBe(partial.traceId);
-    expect(
-      warning.mock.calls.filter(([message]) =>
-        String(message).includes("Starting partial trace"),
-      ),
-    ).toHaveLength(1);
+    const recoveryWarnings = warning.mock.calls.filter(
+      ([message]: unknown[]) =>
+        typeof message === "string" && message.includes("Starting partial trace"),
+    );
+    expect(recoveryWarnings).toHaveLength(1);
     expect(await context.storage.get(turnKey)).toBeUndefined();
   },
 );
@@ -1369,9 +1366,8 @@ test.each([
   const partialTurn = spans.find((span) => span.name === "opencode.turn");
   expect(partialTurn).toBeDefined();
   expect(tools[0].parentSpanId).toBe(partialTurn?.spanId);
-  expect(
-    spans.filter((span) => span.name === "opencode.generation"),
-  ).toHaveLength(0);
+  const generations = spans.filter((span) => span.name === "opencode.generation");
+  expect(generations).toHaveLength(0);
   expect(
     getJsonAttribute(tools[0], "langfuse.observation.output"),
   ).toMatchObject({ content: "/project" });
