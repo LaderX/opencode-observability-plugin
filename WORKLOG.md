@@ -18,3 +18,11 @@
 - Partial setup failure and disposal failure paths; bounded resource ownership.
 - Repeated reload/stress, V1 concurrent lifecycle, docs and final upstream review.
 - No upstream issue or PR has been published. Main is unchanged.
+
+## 2026-12-03 — expanded lifecycle checks
+
+- [CI #3](https://github.com/LaderX/opencode-observability-plugin/actions/runs/47090621081) stopped at ESLint: eight errors accessing the SDK's unresolved AbortSignal type in the new test. Build and formatting passed; integration tests did not run. This was a test typing issue, not a demonstrated production failure.
+- [9e18ebf](https://github.com/LaderX/opencode-observability-plugin/commit/9e18ebf23562d0c2eb2c3272713bd600f8190f68): narrow the test signal from unknown to AbortSignal; add V1 overlapping turns, V2 repeated setup/disposal (50 cycles using actual OTLP exports), failed hook registration cleanup, and failed hook disposal including a gated pending disposal and repeated dispose.
+- Production change: per-instance V2 setup now cleans up previously registered hooks and shuts down its provider if a later hook registration fails. Cleanup uses allSettled to wait for every registration, then awaits the event task before finalizing spans and shutting down. Original registration error is preserved; cleanup errors are logged.
+- Expected count: 76 tests (48 V1, 23 V2, 5 runtime). New CI result not yet verified.
+- This is a functional lifecycle stress test, not a quantitative heap or socket leak measurement. Real host routing and storage scope remain unverified.
