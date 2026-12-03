@@ -1011,8 +1011,14 @@ export class LangfuseClient {
     id: string;
     sessionID: string;
     assistantMessageID?: string;
+    parentID?: string;
     completed: number;
     error: { message: string };
+    output?: unknown;
+    finish?: string;
+    rawFinish?: string;
+    cost?: number;
+    tokens?: Parameters<LangfuseClient["traceGeneration"]>[0]["tokens"];
   }) {
     if (this.traceState.tracedGenerationIds.has(input.id)) {
       return;
@@ -1034,20 +1040,43 @@ export class LangfuseClient {
             : undefined))
         : activeStep;
 
+    // Failure is terminal metadata, not a replacement for observed output.
+    const output = {
+      error: input.error,
+      ...(input.output !== undefined ? { messages: input.output } : {}),
+    };
+    const metadata = {
+      messageID: input.assistantMessageID ?? step?.messageID,
+      parentID: input.parentID,
+      agent: step?.agent,
+      providerID: step?.model?.providerID,
+      variant: step?.model?.variant,
+      snapshot: step?.snapshot,
+      finish: input.finish,
+      rawFinish: input.rawFinish,
+    };
+    const attributes = {
+      "langfuse.observation.output": JSON.stringify(output),
+      "langfuse.observation.metadata": JSON.stringify(metadata),
+      ...(input.tokens === undefined
+        ? {}
+        : {
+            "langfuse.observation.usage_details": JSON.stringify({
+              input: input.tokens.input,
+              output: input.tokens.output,
+              reasoning: input.tokens.reasoning,
+              cache_read: input.tokens.cache.read,
+              cache_write: input.tokens.cache.write,
+              total:
+                input.tokens.total ??
+                input.tokens.input + input.tokens.output + input.tokens.reasoning,
+            }),
+          }),
+      ...(input.cost === undefined ? {} : getCostAttributes(input.cost)),
+    };
+
     if (step) {
-      step.span.setAttribute(
-        "langfuse.observation.output",
-        JSON.stringify({ error: input.error }),
-      );
-      step.span.setAttribute(
-        "langfuse.observation.metadata",
-        JSON.stringify({
-          agent: step.agent,
-          providerID: step.model?.providerID,
-          variant: step.model?.variant,
-          snapshot: step.snapshot,
-        }),
-      );
+      step.span.setAttributes(attributes);
       step.span.setStatus({
         code: SpanStatusCode.ERROR,
         message: input.error.message,
@@ -1077,9 +1106,7 @@ export class LangfuseClient {
           attributes: {
             "langfuse.observation.type": "generation",
             "session.id": input.sessionID,
-            "langfuse.observation.output": JSON.stringify({
-              error: input.error,
-            }),
+            ...attributes,
           },
           startTime: new Date(input.completed),
         },

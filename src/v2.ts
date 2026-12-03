@@ -678,12 +678,25 @@ const LangfusePlugin = {
 
           if (event.type === "session.step.failed") {
             await ensureTurn(event.data.sessionID, event.type, event.created);
+            const details = generationDetails.get(
+              event.data.assistantMessageID,
+            );
             langfuse.traceFailedGenerationStep({
               id: event.id,
               sessionID: event.data.sessionID,
               assistantMessageID: event.data.assistantMessageID,
+              parentID: userMessageIDs.get(event.data.sessionID),
               completed: event.created,
               error: event.data.error,
+              finish: event.data.finish,
+              rawFinish: event.data.rawFinish,
+              tokens: event.data.tokens,
+              cost: event.data.cost,
+              output: details
+                ? formatMessages([
+                    { role: "assistant", content: details.content },
+                  ])
+                : undefined,
             });
             generationDetails.delete(event.data.assistantMessageID);
           }
