@@ -726,9 +726,8 @@ test.each(["missing", "stale", "legacy"])(
             if (i === 2) {
               await sessionHooks.run("prompt", {
                 sessionID,
-                messageID: Schema.decodeUnknownSync(MessageIDSchema)(
-                  "next-user",
-                ),
+                messageID:
+                  Schema.decodeUnknownSync(MessageIDSchema)("next-user"),
                 prompt: { text: "Next normal turn" },
                 delivery: "steer",
               });
@@ -862,7 +861,8 @@ test.each(["missing", "stale", "legacy"])(
     expect(userEvents[0].traceId).not.toBe(partial.traceId);
     const recoveryWarnings = warning.mock.calls.filter(
       ([message]: unknown[]) =>
-        typeof message === "string" && message.includes("Starting partial trace"),
+        typeof message === "string" &&
+        message.includes("Starting partial trace"),
     );
     expect(recoveryWarnings).toHaveLength(1);
     expect(await context.storage.get(turnKey)).toBeUndefined();
@@ -1366,7 +1366,9 @@ test.each([
   const partialTurn = spans.find((span) => span.name === "opencode.turn");
   expect(partialTurn).toBeDefined();
   expect(tools[0].parentSpanId).toBe(partialTurn?.spanId);
-  const generations = spans.filter((span) => span.name === "opencode.generation");
+  const generations = spans.filter(
+    (span) => span.name === "opencode.generation",
+  );
   expect(generations).toHaveLength(0);
   expect(
     getJsonAttribute(tools[0], "langfuse.observation.output"),
@@ -2402,7 +2404,7 @@ describe("OpenCode 2 package entrypoint", () => {
           sessionID: string;
           messageID: string;
           prompt: { text: string };
-        }) => void)
+        }) => Promise<void>)
       | undefined;
     let executeBefore:
       | ((input: {
@@ -2411,7 +2413,7 @@ describe("OpenCode 2 package entrypoint", () => {
           sessionID: string;
           tool: string;
           input: unknown;
-        }) => void)
+        }) => Promise<void>)
       | undefined;
     let releaseStep: (() => void) | undefined;
     const toolCalled = new Promise<void>((resolve) => {
@@ -2513,7 +2515,7 @@ describe("OpenCode 2 package entrypoint", () => {
     await vi.waitFor(() => {
       expect(prompt).toBeTypeOf("function");
     });
-    prompt?.({
+    await prompt?.({
       sessionID: "session-1",
       messageID: "user-1",
       prompt: { text: "Say hello" },
@@ -2525,7 +2527,7 @@ describe("OpenCode 2 package entrypoint", () => {
       expect(runtime.startActiveGenerationStep).toHaveBeenCalled();
     });
     await reasoningReceived.promise;
-    executeBefore?.({
+    await executeBefore?.({
       id: "call-1",
       messageID: "assistant-1",
       sessionID: "session-1",
@@ -2576,7 +2578,7 @@ describe("OpenCode 2 package entrypoint", () => {
             sessionID: string;
             tool: string;
             input: Record<string, unknown>;
-          }) => void)
+          }) => Promise<void>)
         | undefined;
       const registration = { dispose: vi.fn(() => Promise.resolve()) };
       const contextInput: unknown = {
@@ -2652,7 +2654,7 @@ describe("OpenCode 2 package entrypoint", () => {
                 },
               };
               if (!executed) {
-                executeBefore?.({
+                await executeBefore?.({
                   sessionID: "session-1",
                   messageID: "assistant-1",
                   id: "call-1",
