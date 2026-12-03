@@ -415,6 +415,197 @@ test.each([
   }
 });
 
+test("keeps a second V2 generation alive across disposal and tag reload", async () => {
+  const { spans, collectorErrors } = await createCollector();
+  const tokens = {
+    input: 10,
+    output: 5,
+    reasoning: 0,
+    cache: { read: 0, write: 0 },
+  };
+  const agent = Agent.ID.make("build");
+  const model = {
+    id: Model.ID.make("test-model"),
+    providerID: Provider.ID.make("test-provider"),
+  };
+  const createProject = (name: string, tag: string) => {
+    const sessionID = Schema.decodeUnknownSync(SessionIDSchema)(name);
+    const assistantMessageID = Schema.decodeUnknownSync(MessageIDSchema)(
+      `${name}-assistant`,
+    );
+    const sessionHooks = createHookRegistry<SessionHookInputs>();
+    const toolHooks = createHookRegistry<ToolHookInputs>();
+    const prompted = Promise.withResolvers<undefined>();
+    const started = Promise.withResolvers<undefined>();
+    const finish = Promise.withResolvers<undefined>();
+    const eventsFinished = Promise.withResolvers<undefined>();
+    const context = createPluginContext({
+      options: { tags: [tag] },
+      sessionHook: sessionHooks.register,
+      toolHook: toolHooks.register,
+      getSession: () =>
+        Promise.resolve({
+          id: sessionID,
+          projectID: name,
+          cost: 0,
+          tokens,
+          time: { created: Date.now(), updated: Date.now() },
+          location: { directory: `/test/${name}` },
+        }),
+      subscribe: ({ signal }) => ({
+        async *[Symbol.asyncIterator]() {
+          // Unblock the synthetic producer even if an assertion fails.
+          const release = () => {
+            prompted.resolve(undefined);
+            finish.resolve(undefined);
+          };
+          signal?.addEventListener("abort", release, { once: true });
+          try {
+            await prompted.promise;
+            if (signal?.aborted) {
+              return;
+            }
+            yield {
+              type: "session.step.started",
+              id: `${name}-started`,
+              created: Date.now(),
+              durable: { aggregateID: sessionID, seq: 1, version: 1 as const },
+              data: { sessionID, assistantMessageID, agent, model },
+            };
+            started.resolve(undefined);
+            await finish.promise;
+            if (signal?.aborted) {
+              return;
+            }
+            yield {
+              type: "session.step.ended",
+              id: `${name}-ended`,
+              created: Date.now(),
+              durable: { aggregateID: sessionID, seq: 2, version: 1 as const },
+              data: {
+                sessionID,
+                assistantMessageID,
+                finish: "stop",
+                cost: 0,
+                tokens,
+              },
+            };
+            yield {
+              type: "session.execution.succeeded",
+              id: `${name}-succeeded`,
+              created: Date.now(),
+              durable: { aggregateID: sessionID, seq: 3, version: 1 as const },
+              data: { sessionID },
+            };
+          } finally {
+            signal?.removeEventListener("abort", release);
+            eventsFinished.resolve(undefined);
+          }
+        },
+      }),
+    });
+    return {
+      sessionID,
+      tag,
+      context,
+      async start() {
+        await sessionHooks.run("prompt", {
+          sessionID,
+          messageID: Schema.decodeUnknownSync(MessageIDSchema)(`${name}-user`),
+          prompt: { text: `Synthetic request for ${name}` },
+          delivery: "steer",
+        });
+        prompted.resolve(undefined);
+        await started.promise;
+      },
+      async complete() {
+        finish.resolve(undefined);
+        await eventsFinished.promise;
+      },
+    };
+  };
+
+  const a = createProject("reload-a", "project:a");
+  const b = createProject("reload-b", "project:b");
+  const replacement = createProject("reload-a-new", "project:a-new");
+  const aCleanup = await LangfusePlugin.setup(a.context);
+  if (!aCleanup) {
+    throw new Error("Expected first plugin cleanup");
+  }
+  try {
+    const bCleanup = await LangfusePlugin.setup(b.context);
+    if (!bCleanup) {
+      throw new Error("Expected second plugin cleanup");
+    }
+    try {
+      await Promise.all([a.start(), b.start()]);
+      await aCleanup();
+      expect(
+        spans.filter((span) =>
+          span.attributes.some(
+            (attribute) =>
+              attribute.key === "session.id" &&
+              attribute.value.stringValue === b.sessionID,
+          ),
+        ),
+      ).toEqual([]);
+
+      const replacementCleanup = await LangfusePlugin.setup(
+        replacement.context,
+      );
+      if (!replacementCleanup) {
+        throw new Error("Expected replacement plugin cleanup");
+      }
+      try {
+        await replacement.start();
+        await b.complete();
+        await replacement.complete();
+      } finally {
+        await replacementCleanup();
+      }
+    } finally {
+      await bCleanup();
+    }
+  } finally {
+    await aCleanup();
+  }
+
+  expect(collectorErrors).toEqual([]);
+  const traceIDs = new Set<string>();
+  for (const project of [a, b, replacement]) {
+    const projectSpans = spans.filter((span) =>
+      span.attributes.some(
+        (attribute) =>
+          attribute.key === "session.id" &&
+          attribute.value.stringValue === project.sessionID,
+      ),
+    );
+    const turns = projectSpans.filter((span) => span.name === "opencode.turn");
+    const generations = projectSpans.filter(
+      (span) => span.name === "opencode.generation",
+    );
+    expect(turns).toHaveLength(1);
+    expect(generations).toHaveLength(1);
+    expect(generations[0].traceId).toBe(turns[0].traceId);
+    expect(generations[0].parentSpanId).toBe(turns[0].spanId);
+    traceIDs.add(turns[0].traceId);
+    for (const span of projectSpans) {
+      expect(
+        span.attributes
+          .find((attribute) => attribute.key === "langfuse.trace.tags")
+          ?.value.arrayValue?.values.map((value) => value.stringValue),
+      ).toEqual([project.tag]);
+    }
+    if (project !== a) {
+      expect(
+        getJsonAttribute(generations[0], "langfuse.observation.usage_details"),
+      ).toMatchObject({ input: 10, output: 5 });
+    }
+  }
+  expect(traceIDs.size).toBe(3);
+  expect(new Set(spans.map((span) => span.spanId)).size).toBe(spans.length);
+});
+
 test("restores durable parents for in-flight tools, later tools, and generation continuations after replacement", async () => {
   const { spans, collectorErrors } = await createCollector();
   const sessionHooks = createHookRegistry<SessionHookInputs>();
