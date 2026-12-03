@@ -1918,6 +1918,9 @@ test.each([
   "provider-only",
   "concurrent-after",
   "wrong-identity",
+  "failed-step-usage",
+  "failed-step-no-usage",
+  "failed-step-zero-cost",
 ])(
   "finalizes an observed V2 tool from hooks or terminal events (%s)",
   async (scenario) => {
@@ -1945,6 +1948,8 @@ test.each([
     };
     const success = scenario === "success-only" || scenario === "provider-only";
     const missingTerminal = scenario === "missing-terminal";
+    const failedStep = scenario.startsWith("failed-step-");
+    const stepError = { type: "aborted", message: "Step interrupted" };
     const tool = success ? "read" : "missing-tool";
     const output =
       scenario === "interrupted"
@@ -1986,6 +1991,24 @@ test.each([
               durable: { aggregateID: sessionID, seq: 1, version: 1 as const },
               data: { sessionID, assistantMessageID, agent, model },
             };
+            if (failedStep) {
+              yield {
+                type: "session.reasoning.ended",
+                id: "terminal-reasoning-ended",
+                created: Date.now(),
+                durable: {
+                  aggregateID: sessionID,
+                  seq: 2,
+                  version: 1 as const,
+                },
+                data: {
+                  sessionID,
+                  assistantMessageID,
+                  ordinal: 0,
+                  text: "Observed reasoning",
+                },
+              };
+            }
             yield {
               type: "session.tool.input.started",
               id: "terminal-input-started",
@@ -2094,26 +2117,56 @@ test.each([
               }
             }
             await pendingAfter;
-            yield {
-              type: "session.step.ended",
-              id: "terminal-step-ended",
-              created: Date.now(),
-              durable: { aggregateID: sessionID, seq: 5, version: 1 as const },
-              data: {
-                sessionID,
-                assistantMessageID,
-                finish: "tool-calls",
-                cost: 0,
-                tokens,
-              },
-            };
-            yield {
-              type: "session.execution.succeeded",
-              id: "terminal-execution-ended",
-              created: Date.now(),
-              durable: { aggregateID: sessionID, seq: 6, version: 1 as const },
-              data: { sessionID },
-            };
+            if (failedStep) {
+              const event = {
+                type: "session.step.failed" as const,
+                id: "terminal-step-failed",
+                created: Date.now(),
+                durable: { aggregateID: sessionID, seq: 5, version: 1 as const },
+                data: {
+                  sessionID,
+                  assistantMessageID,
+                  error: stepError,
+                  rawFinish: "tool_calls",
+                  ...(scenario === "failed-step-no-usage"
+                    ? {}
+                    : {
+                        tokens,
+                        cost: scenario === "failed-step-zero-cost" ? 0 : 0.006,
+                      }),
+                },
+              };
+              yield event;
+              yield event;
+              yield {
+                type: "session.execution.interrupted",
+                id: "terminal-execution-interrupted",
+                created: Date.now(),
+                durable: { aggregateID: sessionID, seq: 6, version: 1 as const },
+                data: { sessionID, reason: "user" },
+              };
+            } else {
+              yield {
+                type: "session.step.ended",
+                id: "terminal-step-ended",
+                created: Date.now(),
+                durable: { aggregateID: sessionID, seq: 5, version: 1 as const },
+                data: {
+                  sessionID,
+                  assistantMessageID,
+                  finish: "tool-calls",
+                  cost: 0,
+                  tokens,
+                },
+              };
+              yield {
+                type: "session.execution.succeeded",
+                id: "terminal-execution-ended",
+                created: Date.now(),
+                durable: { aggregateID: sessionID, seq: 6, version: 1 as const },
+                data: { sessionID },
+              };
+            }
             if (scenario === "event-first") {
               await toolHooks.run("execute.before", call);
               await toolHooks.run("execute.after", after);
@@ -2176,6 +2229,61 @@ test.each([
     expect(generations).toHaveLength(1);
     expect(tools[0].parentSpanId).toBe(generations[0].spanId);
     expect(tools[0].traceId).toBe(turns[0].traceId);
+    if (failedStep) {
+      expect(generations[0].status).toEqual({
+        code: 2,
+        message: stepError.message,
+      });
+      expect(
+        getJsonAttribute(generations[0], "langfuse.observation.metadata"),
+      ).toMatchObject({
+        messageID: assistantMessageID,
+        parentID: "terminal-tool-user",
+        rawFinish: "tool_calls",
+      });
+      expect(
+        getJsonAttribute(generations[0], "langfuse.observation.output"),
+      ).toEqual({
+        error: stepError,
+        messages: [
+          {
+            role: "assistant",
+            content: [
+              { type: "reasoning", text: "Observed reasoning" },
+              {
+                type: "tool-call",
+                toolCallId: callID,
+                toolName: tool,
+                input: call.input,
+                providerExecuted: false,
+              },
+            ],
+          },
+        ],
+      });
+      const keys = generations[0].attributes.map((attribute) => attribute.key);
+      if (scenario === "failed-step-no-usage") {
+        expect(keys).not.toContain("langfuse.observation.usage_details");
+      } else {
+        expect(
+          getJsonAttribute(generations[0], "langfuse.observation.usage_details"),
+        ).toEqual({
+          input: 10,
+          output: 5,
+          reasoning: 0,
+          cache_read: 0,
+          cache_write: 0,
+          total: 15,
+        });
+      }
+      if (scenario === "failed-step-usage") {
+        expect(
+          getJsonAttribute(generations[0], "langfuse.observation.cost_details"),
+        ).toEqual({ total: 0.006 });
+      } else {
+        expect(keys).not.toContain("langfuse.observation.cost_details");
+      }
+    }
   },
 );
 
