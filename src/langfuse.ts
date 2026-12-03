@@ -244,7 +244,11 @@ export class LangfuseClient {
     this.traceState.pendingUserMessageIdsBySession.delete(sessionID);
   }
 
-  endActiveToolObservations(sessionID?: string, error?: SessionErrorInfo) {
+  endActiveToolObservations(
+    sessionID?: string,
+    error?: SessionErrorInfo,
+    completionReason?: "missing_terminal_event",
+  ) {
     for (const [callID, observation] of this.traceState
       .activeToolObservations) {
       if (sessionID != null && observation.sessionID !== sessionID) {
@@ -259,6 +263,19 @@ export class LangfuseClient {
           message,
         });
         observation.span.recordException({ message, name: error.name });
+      }
+
+      if (completionReason !== undefined) {
+        observation.span.setAttribute(
+          "langfuse.observation.metadata",
+          JSON.stringify({
+            callID,
+            tool: observation.tool,
+            completionStatus: "unknown",
+            completionReason,
+            durationIncomplete: true,
+          }),
+        );
       }
 
       observation.span.end();
@@ -1126,6 +1143,10 @@ export class LangfuseClient {
     return this.traceState.finalizedToolCallIds.has(callID);
   }
 
+  isToolCallActive(callID: string) {
+    return this.traceState.activeToolObservations.has(callID);
+  }
+
   completeObservedTool(input: {
     sessionID: string;
     messageID: string;
@@ -1133,7 +1154,7 @@ export class LangfuseClient {
     completed: number;
     result:
       | { status: "completed"; output: string }
-      | { status: "error"; error: string };
+      | { status: "error" | "interrupted"; error: string };
   }) {
     const observation = this.traceState.activeToolObservations.get(
       input.callID,
@@ -1148,13 +1169,15 @@ export class LangfuseClient {
 
     // Only settle a call that was actually observed. Hooks may already have
     // finalized it; in that case there is no active observation to update.
-    if (input.result.status === "error") {
+    if (input.result.status !== "completed") {
       this.traceToolError({
         sessionID: input.sessionID,
         messageID: input.messageID,
         callID: input.callID,
         completed: input.completed,
         error: input.result.error,
+        completionStatus:
+          input.result.status === "interrupted" ? "interrupted" : undefined,
       });
     } else {
       this.traceToolEnd({
@@ -1294,6 +1317,7 @@ export class LangfuseClient {
     callID: string;
     error: string;
     completed: number;
+    completionStatus?: "interrupted";
     sessionID?: string;
     tool?: string;
     args?: unknown;
@@ -1342,6 +1366,16 @@ export class LangfuseClient {
       message: input.error,
     });
     span.recordException({ message: input.error });
+    if (input.completionStatus !== undefined) {
+      span.setAttribute(
+        "langfuse.observation.metadata",
+        JSON.stringify({
+          callID: input.callID,
+          tool: input.tool ?? observation.tool,
+          completionStatus: input.completionStatus,
+        }),
+      );
+    }
     span.end(new Date(input.completed));
     this.rememberToolResult({
       sessionID: observation.sessionID,

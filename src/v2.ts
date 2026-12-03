@@ -243,7 +243,11 @@ const LangfusePlugin = {
     >();
 
     const clearLocalSession = (sessionID: string) => {
-      langfuse.endActiveToolObservations(sessionID);
+      langfuse.endActiveToolObservations(
+        sessionID,
+        undefined,
+        "missing_terminal_event",
+      );
       langfuse.endActiveGenerationSteps(sessionID);
       langfuse.endActiveTurnObservations(sessionID);
       langfuse.clearSessionTraceState(sessionID);
@@ -271,7 +275,11 @@ const LangfusePlugin = {
           });
         }
       } finally {
-        langfuse.endActiveToolObservations();
+        langfuse.endActiveToolObservations(
+          undefined,
+          undefined,
+          "missing_terminal_event",
+        );
         langfuse.endActiveGenerationSteps();
         langfuse.endActiveTurnObservations();
         langfuse.clearTraceState();
@@ -359,7 +367,10 @@ const LangfusePlugin = {
 
     await register(() =>
       ctx.tool.hook("execute.before", async (input) => {
-        if (langfuse.isToolCallFinalized(input.id)) {
+        if (
+          langfuse.isToolCallFinalized(input.id) ||
+          langfuse.isToolCallActive(input.id)
+        ) {
           return;
         }
         rememberOwnership(input.sessionID, true);
@@ -415,12 +426,16 @@ const LangfusePlugin = {
           return;
         }
         rememberOwnership(input.sessionID, true);
-        await ensureTurn(
-          input.sessionID,
-          "tool.execute.after",
-          Date.now(),
-          input.messageID,
-        );
+        // An open observation already has its parent; do not restore an
+        // earlier turn while its terminal event may be settling the call.
+        if (!langfuse.isToolCallActive(input.id)) {
+          await ensureTurn(
+            input.sessionID,
+            "tool.execute.after",
+            Date.now(),
+            input.messageID,
+          );
+        }
         if (langfuse.isToolCallFinalized(input.id)) {
           return;
         }
@@ -581,6 +596,24 @@ const LangfusePlugin = {
               } else {
                 details.content[index] = call;
               }
+              // Provider-executed calls may never run local execution hooks.
+              if (event.data.executed) {
+                langfuse.rememberToolCall({
+                  sessionID: event.data.sessionID,
+                  messageID: event.data.assistantMessageID,
+                  callID: event.data.id,
+                  tool: name,
+                  args: event.data.input,
+                });
+                langfuse.traceToolStart({
+                  sessionID: event.data.sessionID,
+                  messageID: event.data.assistantMessageID,
+                  callID: event.data.id,
+                  tool: name,
+                  args: event.data.input,
+                  started: event.created,
+                });
+              }
             }
           }
 
@@ -595,7 +628,13 @@ const LangfusePlugin = {
               completed: event.created,
               result:
                 event.type === "session.tool.failed"
-                  ? { status: "error", error: event.data.error.message }
+                  ? {
+                      status:
+                        event.data.error.type === "aborted"
+                          ? "interrupted"
+                          : "error",
+                      error: event.data.error.message,
+                    }
                   : {
                       status: "completed",
                       output: event.data.content
@@ -662,6 +701,11 @@ const LangfusePlugin = {
           }
 
           if (event.type === "session.execution.failed") {
+            langfuse.endActiveToolObservations(
+              event.data.sessionID,
+              undefined,
+              "missing_terminal_event",
+            );
             langfuse.traceSessionError({
               sessionID: event.data.sessionID,
               error: {
@@ -683,7 +727,11 @@ const LangfusePlugin = {
             event.type === "session.execution.succeeded" ||
             event.type === "session.execution.interrupted"
           ) {
-            langfuse.endActiveToolObservations(event.data.sessionID);
+            langfuse.endActiveToolObservations(
+              event.data.sessionID,
+              undefined,
+              "missing_terminal_event",
+            );
             langfuse.endActiveGenerationSteps(event.data.sessionID);
             langfuse.endActiveTurnObservations(event.data.sessionID);
             for (const [messageID, details] of generationDetails) {

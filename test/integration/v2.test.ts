@@ -535,6 +535,35 @@ test.each([
                   },
                   data: { sessionID, assistantMessageID, agent, model },
                 };
+                const callID = CallID.make(`${sessionID}-tool`);
+                if (i === index) {
+                  await toolHooks.run("execute.before", {
+                    sessionID,
+                    messageID: assistantMessageID,
+                    agent,
+                    id: callID,
+                    tool: "missing-tool",
+                    input: {},
+                  });
+                }
+                yield {
+                  type: "session.tool.failed",
+                  id: `${sessionID}-tool-failed`,
+                  created: Date.now(),
+                  ...envelope,
+                  durable: {
+                    aggregateID: sessionID,
+                    seq: 4,
+                    version: 2 as const,
+                  },
+                  data: {
+                    sessionID,
+                    assistantMessageID,
+                    id: callID,
+                    error: { type: "tool.execution", message: sessionID },
+                    executed: false,
+                  },
+                };
                 yield {
                   type: "session.step.ended",
                   id: `${sessionID}-ended`,
@@ -639,6 +668,16 @@ test.each([
         (span) => span.name === "opencode.generation",
       );
       expect(sessionGenerations).toHaveLength(1);
+      const tools = sessionSpans.filter((span) => span.name === "missing-tool");
+      expect(tools).toHaveLength(1);
+      expect(tools[0].parentSpanId).toBe(sessionGenerations[0].spanId);
+      expect(tools[0].status).toEqual({ code: 2, message: sessions[i] });
+      expect(
+        getJsonAttribute(tools[0], "langfuse.observation.output"),
+      ).toMatchObject({
+        tool_call_id: `${sessions[i]}-tool`,
+        content: sessions[i],
+      });
       if (restoreTurn && i === 1) {
         expect(sessionGenerations[0].traceId).toBe(restoredTurn.traceId);
         expect(sessionGenerations[0].parentSpanId).toBe(restoredTurn.spanId);
@@ -1869,7 +1908,17 @@ test("keeps V2 tool calls and observations with their calling generations despit
   });
 });
 
-test.each(["missing-after", "hook-first", "event-first", "success-only"])(
+test.each([
+  "missing-after",
+  "hook-first",
+  "event-first",
+  "success-only",
+  "interrupted",
+  "missing-terminal",
+  "provider-only",
+  "concurrent-after",
+  "wrong-identity",
+])(
   "finalizes an observed V2 tool from hooks or terminal events (%s)",
   async (scenario) => {
     const { spans, collectorErrors } = await createCollector();
@@ -1894,9 +1943,16 @@ test.each(["missing-after", "hook-first", "event-first", "success-only"])(
       reasoning: 0,
       cache: { read: 0, write: 0 },
     };
-    const success = scenario === "success-only";
+    const success =
+      scenario === "success-only" || scenario === "provider-only";
+    const missingTerminal = scenario === "missing-terminal";
     const tool = success ? "read" : "missing-tool";
-    const output = success ? "Observed result" : "No tool named missing-tool";
+    const output =
+      scenario === "interrupted"
+        ? "Tool interrupted"
+        : success
+          ? "Observed result"
+          : "No tool named missing-tool";
     const call = {
       sessionID,
       messageID: assistantMessageID,
@@ -1953,15 +2009,21 @@ test.each(["missing-after", "hook-first", "event-first", "success-only"])(
                 assistantMessageID,
                 id: callID,
                 input: call.input,
-                executed: false,
+                executed: scenario === "provider-only",
               },
             };
-            await toolHooks.run("execute.before", call);
+            if (scenario !== "provider-only") {
+              await toolHooks.run("execute.before", call);
+            }
             if (scenario === "hook-first") {
               await toolHooks.run("execute.after", after);
             }
+            const pendingAfter =
+              scenario === "concurrent-after"
+                ? toolHooks.run("execute.after", after)
+                : undefined;
             completed = Date.now();
-            for (let repeat = 0; repeat < 2; repeat++) {
+            for (let repeat = 0; repeat < (missingTerminal ? 0 : 2); repeat++) {
               const envelope = {
                 id: "terminal-result",
                 created: completed,
@@ -1975,8 +2037,37 @@ test.each(["missing-after", "hook-first", "event-first", "success-only"])(
                 sessionID,
                 assistantMessageID,
                 id: callID,
-                executed: false,
+                executed: scenario === "provider-only",
               };
+              if (scenario === "wrong-identity") {
+                yield {
+                  ...envelope,
+                  type: "session.tool.failed",
+                  data: {
+                    ...data,
+                    assistantMessageID: Schema.decodeUnknownSync(
+                      MessageIDSchema,
+                    )("foreign-generation"),
+                    error: {
+                      type: "tool.execution",
+                      message: "Wrong message",
+                    },
+                  },
+                };
+                yield {
+                  ...envelope,
+                  type: "session.tool.failed",
+                  data: {
+                    ...data,
+                    sessionID:
+                      Schema.decodeUnknownSync(SessionIDSchema)("foreign-session"),
+                    error: {
+                      type: "tool.execution",
+                      message: "Wrong session",
+                    },
+                  },
+                };
+              }
               if (success) {
                 yield {
                   ...envelope,
@@ -1989,11 +2080,18 @@ test.each(["missing-after", "hook-first", "event-first", "success-only"])(
                   type: "session.tool.failed",
                   data: {
                     ...data,
-                    error: { type: "tool.execution", message: output },
+                    error: {
+                      type:
+                        scenario === "interrupted"
+                          ? "aborted"
+                          : "tool.execution",
+                      message: output,
+                    },
                   },
                 };
               }
             }
+            await pendingAfter;
             yield {
               type: "session.step.ended",
               id: "terminal-step-ended",
@@ -2033,18 +2131,38 @@ test.each(["missing-after", "hook-first", "event-first", "success-only"])(
     expect(collectorErrors).toEqual([]);
     const tools = spans.filter((span) => span.name === tool);
     expect(tools).toHaveLength(1);
-    expect(getJsonAttribute(tools[0], "langfuse.observation.output")).toEqual({
-      role: "tool",
-      name: tool,
-      tool_call_id: callID,
-      content: output,
-    });
-    if (!success) {
-      expect(tools[0].status).toEqual({ code: 2, message: output });
+    if (missingTerminal) {
+      expect(
+        tools[0].attributes.some(
+          (attribute) => attribute.key === "langfuse.observation.output",
+        ),
+      ).toBe(false);
+      expect(
+        getJsonAttribute(tools[0], "langfuse.observation.metadata"),
+      ).toMatchObject({
+        completionStatus: "unknown",
+        completionReason: "missing_terminal_event",
+        durationIncomplete: true,
+      });
+    } else {
+      expect(getJsonAttribute(tools[0], "langfuse.observation.output")).toEqual({
+        role: "tool",
+        name: tool,
+        tool_call_id: callID,
+        content: output,
+      });
+      if (!success) {
+        expect(tools[0].status).toEqual({ code: 2, message: output });
+      }
+      if (scenario !== "hook-first" && scenario !== "concurrent-after") {
+        const expectedEnd = String(BigInt(completed) * 1000000n);
+        expect(tools[0].endTimeUnixNano).toBe(expectedEnd);
+      }
     }
-    if (scenario !== "hook-first") {
-      const expectedEnd = String(BigInt(completed) * 1000000n);
-      expect(tools[0].endTimeUnixNano).toBe(expectedEnd);
+    if (scenario === "interrupted") {
+      expect(
+        getJsonAttribute(tools[0], "langfuse.observation.metadata"),
+      ).toMatchObject({ completionStatus: "interrupted" });
     }
     const turns = spans.filter((span) => span.name === "opencode.turn");
     expect(turns).toHaveLength(1);
@@ -2338,6 +2456,7 @@ const runtime = vi.hoisted(() => ({
   setGenerationInputSnapshot: vi.fn(),
   rememberToolCall: vi.fn(),
   isToolCallFinalized: vi.fn(() => false),
+  isToolCallActive: vi.fn(() => false),
   completeObservedTool: vi.fn(),
   traceToolStart: vi.fn(),
   traceToolError: vi.fn(),
