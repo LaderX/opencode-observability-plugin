@@ -452,17 +452,21 @@ test("keeps a second V2 generation alive across disposal and tag reload", async 
           time: { created: Date.now(), updated: Date.now() },
           location: { directory: `/test/${name}` },
         }),
-      subscribe: ({ signal }) => ({
+      subscribe: (options) => ({
         async *[Symbol.asyncIterator]() {
+          const signal: unknown = options?.signal;
+          if (!(signal instanceof AbortSignal)) {
+            throw new Error("Expected an abort signal from plugin setup");
+          }
           // Unblock the synthetic producer even if an assertion fails.
           const release = () => {
             prompted.resolve(undefined);
             finish.resolve(undefined);
           };
-          signal?.addEventListener("abort", release, { once: true });
+          signal.addEventListener("abort", release, { once: true });
           try {
             await prompted.promise;
-            if (signal?.aborted) {
+            if (signal.aborted) {
               return;
             }
             yield {
@@ -474,7 +478,7 @@ test("keeps a second V2 generation alive across disposal and tag reload", async 
             };
             started.resolve(undefined);
             await finish.promise;
-            if (signal?.aborted) {
+            if (signal.aborted) {
               return;
             }
             yield {
@@ -498,7 +502,7 @@ test("keeps a second V2 generation alive across disposal and tag reload", async 
               data: { sessionID },
             };
           } finally {
-            signal?.removeEventListener("abort", release);
+            signal.removeEventListener("abort", release);
             eventsFinished.resolve(undefined);
           }
         },
@@ -546,7 +550,9 @@ test("keeps a second V2 generation alive across disposal and tag reload", async 
             (attribute) =>
               attribute.key === "session.id" &&
               attribute.value.stringValue === b.sessionID,
-          ),
+          ) &&
+          (span.name === "opencode.turn" ||
+            span.name === "opencode.generation"),
         ),
       ).toEqual([]);
 
@@ -605,6 +611,87 @@ test("keeps a second V2 generation alive across disposal and tag reload", async 
   expect(traceIDs.size).toBe(3);
   expect(new Set(spans.map((span) => span.spanId)).size).toBe(spans.length);
 });
+
+test("exports correctly across 50 V2 setup and disposal cycles", async () => {
+  const { spans, collectorErrors } = await createCollector();
+  const tokens = {
+    input: 0,
+    output: 0,
+    reasoning: 0,
+    cache: { read: 0, write: 0 },
+  };
+  for (let cycle = 0; cycle < 50; cycle += 1) {
+    const tag = `project:cycle-${cycle % 2}`;
+    const sessionID = Schema.decodeUnknownSync(SessionIDSchema)(
+      `reload-cycle-${cycle}`,
+    );
+    const messageID = Schema.decodeUnknownSync(MessageIDSchema)(
+      `reload-cycle-user-${cycle}`,
+    );
+    const sessionHooks = createHookRegistry<SessionHookInputs>();
+    const toolHooks = createHookRegistry<ToolHookInputs>();
+    const context = createPluginContext({
+      options: { tags: [tag] },
+      sessionHook: sessionHooks.register,
+      toolHook: toolHooks.register,
+      getSession: () =>
+        Promise.resolve({
+          id: sessionID,
+          projectID: "reload-test",
+          cost: 0,
+          tokens,
+          time: { created: Date.now(), updated: Date.now() },
+          location: { directory: "/test/reload" },
+        }),
+      subscribe: () => ({
+        async *[Symbol.asyncIterator]() {
+          await Promise.resolve();
+          yield* [];
+        },
+      }),
+    });
+    const cleanup = await LangfusePlugin.setup(context);
+    if (!cleanup) {
+      throw new Error("Expected plugin cleanup");
+    }
+    const prompt = {
+      sessionID,
+      messageID,
+      prompt: { text: "Synthetic reload test" },
+      delivery: "steer" as const,
+    };
+    try {
+      await sessionHooks.run("prompt", prompt);
+    } finally {
+      await cleanup();
+    }
+    await expect(sessionHooks.run("prompt", prompt)).rejects.toThrow(
+      "Expected hook prompt",
+    );
+
+    const turns = spans.filter(
+      (span) =>
+        span.name === "opencode.turn" &&
+        span.attributes.some(
+          (attribute) =>
+            attribute.key === "session.id" &&
+            attribute.value.stringValue === sessionID,
+        ),
+    );
+    expect(turns).toHaveLength(1);
+    expect(
+      turns[0].attributes
+        .find((attribute) => attribute.key === "langfuse.trace.tags")
+        ?.value.arrayValue?.values.map((value) => value.stringValue),
+    ).toEqual([tag]);
+  }
+
+  expect(collectorErrors).toEqual([]);
+  const turns = spans.filter((span) => span.name === "opencode.turn");
+  expect(turns).toHaveLength(50);
+  expect(new Set(turns.map((span) => span.traceId)).size).toBe(50);
+  expect(new Set(spans.map((span) => span.spanId)).size).toBe(spans.length);
+}, 15_000);
 
 test("restores durable parents for in-flight tools, later tools, and generation continuations after replacement", async () => {
   const { spans, collectorErrors } = await createCollector();
@@ -1720,6 +1807,74 @@ describe("OpenCode 2 package entrypoint", () => {
       error: { name: "TestError", message: "failed" },
     });
     expect(runtime.traceGeneration).not.toHaveBeenCalled();
+  });
+
+  test("releases registered hooks and runtime when a later registration fails", async () => {
+    const failure = new Error("Synthetic registration failure");
+    const dispose = vi.fn(() => Promise.resolve());
+    const toolHook = vi.fn(() => Promise.resolve({ dispose }));
+    const context = createPluginContext({
+      sessionHook: (name) =>
+        name === "prompt"
+          ? Promise.resolve({ dispose })
+          : Promise.reject(failure),
+      toolHook,
+      subscribe: () => ({
+        async *[Symbol.asyncIterator]() {
+          await Promise.resolve();
+          yield* [];
+        },
+      }),
+    });
+
+    await expect(SourcePlugin.setup(context)).rejects.toBe(failure);
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(toolHook).not.toHaveBeenCalled();
+    expect(runtime.shutdown).toHaveBeenCalledTimes(1);
+  });
+
+  test("waits for other hook disposals and shuts down when one rejects", async () => {
+    const failure = new Error("Synthetic disposal failure");
+    const badDispose = vi.fn(() => Promise.reject(failure));
+    const disposalStarted = Promise.withResolvers<undefined>();
+    const releaseDisposal = Promise.withResolvers<undefined>();
+    const goodDispose = vi.fn(async () => {
+      disposalStarted.resolve(undefined);
+      await releaseDisposal.promise;
+    });
+    const context = createPluginContext({
+      sessionHook: (name) =>
+        Promise.resolve({
+          dispose: name === "prompt" ? badDispose : goodDispose,
+        }),
+      toolHook: () => Promise.resolve({ dispose: goodDispose }),
+      subscribe: () => ({
+        async *[Symbol.asyncIterator]() {
+          await Promise.resolve();
+          yield* [];
+        },
+      }),
+    });
+    const cleanup = await SourcePlugin.setup(context);
+    if (!cleanup) {
+      throw new Error("Expected plugin cleanup");
+    }
+
+    const result = expect(cleanup()).rejects.toThrow(
+      "Langfuse hook disposal failed",
+    );
+    try {
+      await disposalStarted.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(runtime.shutdown).not.toHaveBeenCalled();
+    } finally {
+      releaseDisposal.resolve(undefined);
+      await result;
+    }
+    await expect(cleanup()).rejects.toThrow("Langfuse hook disposal failed");
+    expect(badDispose).toHaveBeenCalledTimes(1);
+    expect(goodDispose).toHaveBeenCalledTimes(3);
+    expect(runtime.shutdown).toHaveBeenCalledTimes(1);
   });
 
   test("shuts down each runtime once when an instance is disposed and re-created", async () => {

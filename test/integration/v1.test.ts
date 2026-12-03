@@ -289,13 +289,16 @@ const flushSession = async (sessionID: string) => {
   };
 };
 
-const sendUserMessage = async (input: {
-  sessionID: string;
-  messageID: string;
-  text: string;
-  started: number;
-}) => {
-  await hooks["chat.message"]?.(
+const sendUserMessage = async (
+  input: {
+    sessionID: string;
+    messageID: string;
+    text: string;
+    started: number;
+  },
+  targetHooks = hooks,
+) => {
+  await targetHooks["chat.message"]?.(
     {
       sessionID: input.sessionID,
       messageID: input.messageID,
@@ -3332,6 +3335,67 @@ describe("built plugin", { concurrent: false }, () => {
         tools: expectedToolDefinitions,
       },
     ]);
+  });
+
+  test("isolates overlapping V1 project turns and their tags", async () => {
+    await disposeHooks();
+    hooksDisposed = false;
+    hooks = await createHooks(collectorBaseUrl, { tags: ["project:a"] });
+    const a = hooks;
+    const b = await createHooks(collectorBaseUrl, { tags: ["project:b"] });
+    const turns = () =>
+      requests
+        .flatMap(getSpans)
+        .filter((span) => span.name === "opencode.turn");
+
+    try {
+      await Promise.all([
+        sendUserMessage(
+          {
+            sessionID: "v1-project-a",
+            messageID: "v1-project-a-user",
+            text: "Synthetic project A",
+            started: startedAt,
+          },
+          a,
+        ),
+        sendUserMessage(
+          {
+            sessionID: "v1-project-b",
+            messageID: "v1-project-b-user",
+            text: "Synthetic project B",
+            started: startedAt,
+          },
+          b,
+        ),
+      ]);
+      await a.dispose?.();
+      expect(turns().map((span) => getAttributes(span)["session.id"])).toEqual([
+        "v1-project-a",
+      ]);
+      await b.event?.({
+        event: Schema.decodeUnknownSync(PluginEventSchema)({
+          type: "session.idle",
+          properties: { sessionID: "v1-project-b" },
+        }),
+      });
+      expect(collectorErrors).toEqual([]);
+      expect(turns()).toHaveLength(2);
+      expect(turns()[0].traceId).not.toBe(turns()[1].traceId);
+      for (const [sessionID, tag] of [
+        ["v1-project-a", "project:a"],
+        ["v1-project-b", "project:b"],
+      ]) {
+        const turn = getSessionSpan(turns(), "opencode.turn", sessionID);
+        expect(
+          turn.attributes
+            .find((attribute) => attribute.key === "langfuse.trace.tags")
+            ?.value.arrayValue?.values.map((value) => value.stringValue),
+        ).toEqual([tag]);
+      }
+    } finally {
+      await b.dispose?.();
+    }
   });
 
   test("keeps exporting spans after the instance is disposed and re-created", async () => {

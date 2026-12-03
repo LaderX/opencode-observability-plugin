@@ -134,8 +134,52 @@ const LangfusePlugin = {
       }
     >();
 
-    registrations.push(
-      await ctx.session.hook("prompt", async (input) => {
+    let events: Promise<void> | undefined;
+    const dispose = async () => {
+      abort.abort();
+      try {
+        // Wait for all registrations even when one rejects.
+        const results = await Promise.allSettled(
+          registrations.map(async (registration) => registration.dispose()),
+        );
+        if (events !== undefined) {
+          await events;
+        }
+        const failed = results.find((result) => result.status === "rejected");
+        if (failed?.status === "rejected") {
+          throw new Error("Langfuse hook disposal failed", {
+            cause: failed.reason,
+          });
+        }
+      } finally {
+        langfuse.endActiveToolObservations();
+        langfuse.endActiveGenerationSteps();
+        langfuse.endActiveTurnObservations();
+        langfuse.clearTraceState();
+        await Effect.runPromise(langfuse.shutdown);
+      }
+    };
+    let disposal: Promise<void> | undefined;
+    const disposeOnce = () => (disposal ??= dispose());
+    const register = async (
+      registerHook: () => Promise<{ dispose: () => Promise<void> }>,
+    ) => {
+      try {
+        registrations.push(await registerHook());
+      } catch (error) {
+        try {
+          await disposeOnce();
+        } catch (cleanupError) {
+          console.warn(
+            `Langfuse partial setup cleanup failed: ${String(cleanupError)}`,
+          );
+        }
+        throw error;
+      }
+    };
+
+    await register(() =>
+      ctx.session.hook("prompt", async (input) => {
         // OpenCode can prompt a child session before session.created reaches the event loop.
         if (!resolvedSessionParents.has(input.sessionID)) {
           try {
@@ -174,8 +218,8 @@ const LangfusePlugin = {
       }),
     );
 
-    registrations.push(
-      await ctx.session.hook("context", (input) => {
+    await register(() =>
+      ctx.session.hook("context", (input) => {
         const tools: ToolDefinition[] = Object.entries(input.tools).map(
           ([name, tool]) => ({
             name,
@@ -191,8 +235,8 @@ const LangfusePlugin = {
       }),
     );
 
-    registrations.push(
-      await ctx.tool.hook("execute.before", async (input) => {
+    await register(() =>
+      ctx.tool.hook("execute.before", async (input) => {
         await restoreTraceContext(input.sessionID, input.messageID);
         await restoreTraceContext(input.sessionID, undefined);
         const content = generationDetails.get(input.messageID)?.content;
@@ -232,8 +276,8 @@ const LangfusePlugin = {
       }),
     );
 
-    registrations.push(
-      await ctx.tool.hook("execute.after", async (input) => {
+    await register(() =>
+      ctx.tool.hook("execute.after", async (input) => {
         await restoreTraceContext(input.sessionID, input.messageID);
         await restoreTraceContext(input.sessionID, undefined);
         if (input.status === "error") {
@@ -269,7 +313,7 @@ const LangfusePlugin = {
       }),
     );
 
-    const events = (async () => {
+    events = (async () => {
       try {
         for await (const event of ctx.event.subscribe({
           signal: abort.signal,
@@ -463,23 +507,7 @@ const LangfusePlugin = {
       }
     })();
 
-    const dispose = async () => {
-      abort.abort();
-      try {
-        await Promise.all(
-          registrations.map((registration) => registration.dispose()),
-        );
-        await events;
-      } finally {
-        langfuse.endActiveToolObservations();
-        langfuse.endActiveGenerationSteps();
-        langfuse.endActiveTurnObservations();
-        langfuse.clearTraceState();
-        await Effect.runPromise(langfuse.shutdown);
-      }
-    };
-    let disposal: Promise<void> | undefined;
-    return () => (disposal ??= dispose());
+    return disposeOnce;
   },
 } satisfies Plugin.Plugin;
 
